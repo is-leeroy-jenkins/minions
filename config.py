@@ -45,24 +45,6 @@ from pathlib import Path
 
 # -------------- APP-LEVEL UTILITIES -------------
 
-def throw_if( name: str, value: object ) -> None:
-	"""Raise a ``ValueError`` when a required value is empty.
-
-	Purpose:
-		Provides a small, consistent guard for required arguments and configuration values. The
-		function treats falsy values as invalid and raises a ``ValueError`` containing the
-		caller-supplied argument or setting name.
-
-	Args:
-		name (str): Name of the argument or configuration value being validated.
-		value (object): Value to validate.
-
-	Raises:
-		ValueError: Raised when ``value`` is falsy.
-	"""
-	if not value:
-		raise ValueError( f'Argument "{name}" cannot be empty!' )
-
 def get_bool( name: str, default: bool = False ) -> bool:
 	"""Read a Boolean environment variable.
 

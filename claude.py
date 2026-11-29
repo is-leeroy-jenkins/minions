@@ -46,26 +46,39 @@ import asyncio
 import os
 
 from anthropic import Anthropic, AsyncAnthropic, beta_async_tool
-from anthropic.lib.tools import (
-    BetaAsyncFunctionTool,
-    BetaAsyncStreamingToolRunner,
-    BetaFunctionTool,
-)
-from anthropic.types.beta import (
-    BetaCodeExecutionTool20260521Param,
-    BetaMessage,
-    BetaToolUnionParam,
-    BetaWebFetchTool20260318Param,
-    BetaWebSearchTool20260318Param,
-)
-
-from . import throw_if
+from anthropic.lib.tools import (BetaAsyncFunctionTool, BetaAsyncStreamingToolRunner,
+	BetaFunctionTool, )
+from anthropic.types.beta import (BetaCodeExecutionTool20260521Param, BetaMessage,
+	BetaToolUnionParam, BetaWebFetchTool20260318Param, BetaWebSearchTool20260318Param, )
 
 
 ClaudeTool = BetaFunctionTool | BetaToolUnionParam
 ClaudeAsyncTool = BetaAsyncFunctionTool | BetaToolUnionParam
 
+def throw_if( name: str, value: object ) -> None:
+	"""Validate a required fetcher argument.
 
+	Purpose:
+	    Validates that a required fetcher argument is present and non-empty before provider,
+	    filesystem, or parsing work begins.
+
+	Args:
+	    name (str): Argument name included in the validation error message.
+	    value (object): Required value checked for ``None``, blank text, or an empty container. Numeric zero and False are valid.
+
+	Returns:
+	    None: Validation succeeds silently; invalid values raise ``ValueError``.
+
+	Raises:
+	    ValueError: Raised when the method cannot satisfy its documented value requirement.
+	"""
+	if value is None:
+		raise ValueError( f'Argument "{name}" cannot be empty!' )
+	if isinstance( value, str ) and (not value.strip( )):
+		raise ValueError( f'Argument "{name}" cannot be empty!' )
+	if isinstance( value, (list, tuple, dict, set) ) and len( value ) == 0:
+		raise ValueError( f'Argument "{name}" cannot be empty!' )
+	
 class Minion:
     """Claude workflow agent backed by Anthropic's native tool runner."""
 

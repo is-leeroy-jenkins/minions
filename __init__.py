@@ -42,23 +42,4 @@
 from __future__ import annotations
 
 
-def throw_if( name: str, value: object ) -> None:
-    """Validate a required value.
-
-    Purpose:
-        Raises a consistent error when a required value is empty.
-
-    Args:
-        name (str): Argument name included in the error.
-        value (object): Value to validate.
-
-    Returns:
-        None: Validation succeeds without returning a value.
-    """
-    if not value:
-        raise ValueError( f'Argument "{name}" cannot be empty!' )
-
-
 __version__ = '0.2.0'
-
-__all__: list[ str ] = [ 'throw_if' ]

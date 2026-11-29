@@ -44,7 +44,6 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable, Sequence
 from uuid import uuid4
 import re
-
 from google.adk import Agent, Runner
 from google.adk.agents import RunConfig
 from google.adk.agents.run_config import StreamingMode
@@ -55,12 +54,32 @@ from google.adk.tools.base_toolset import BaseToolset
 from google.genai import types
 from pydantic import Field
 
-from . import throw_if
-
-
 GeminiTool = Callable[ ..., object ] | BaseTool | BaseToolset
 
+def throw_if( name: str, value: object ) -> None:
+	"""Validate a required fetcher argument.
 
+	Purpose:
+	    Validates that a required fetcher argument is present and non-empty before provider,
+	    filesystem, or parsing work begins.
+
+	Args:
+	    name (str): Argument name included in the validation error message.
+	    value (object): Required value checked for ``None``, blank text, or an empty container. Numeric zero and False are valid.
+
+	Returns:
+	    None: Validation succeeds silently; invalid values raise ``ValueError``.
+
+	Raises:
+	    ValueError: Raised when the method cannot satisfy its documented value requirement.
+	"""
+	if value is None:
+		raise ValueError( f'Argument "{name}" cannot be empty!' )
+	if isinstance( value, str ) and (not value.strip( )):
+		raise ValueError( f'Argument "{name}" cannot be empty!' )
+	if isinstance( value, (list, tuple, dict, set) ) and len( value ) == 0:
+		raise ValueError( f'Argument "{name}" cannot be empty!' )
+	
 class Minion( Agent ):
     """Provider-native Gemini workflow agent."""
 
