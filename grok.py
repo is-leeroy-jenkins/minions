@@ -1,4 +1,4 @@
-'''
+"""
     ******************************************************************************************
       Assembly:                minions
       Filename:                grok.py
@@ -14,11 +14,10 @@
          Copyright © 2026 Terry D. Eppler
 
      Permission is hereby granted, free of charge, to any person obtaining a copy
-     of this software and associated documentation files (the “Software”),
-     to deal in the Software without restriction,
-     including without limitation the rights to use, copy, modify, merge, publish,
-     distribute, sublicense, and/or sell copies of the Software,
-     and to permit persons to whom the Software is furnished to do so,
+     of this software and associated documentation files (the “Software”), to deal
+     in the Software without restriction, including without limitation the rights
+     to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+     of the Software, and to permit persons to whom the Software is furnished to do so,
      subject to the following conditions:
 
      The above copyright notice and this permission notice shall be included in all
@@ -38,7 +37,7 @@
         xAI Grok Minion implementations.
     </summary>
     ******************************************************************************************
-'''
+"""
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -46,368 +45,680 @@ from inspect import isawaitable, iscoroutinefunction
 from typing import overload
 import asyncio
 import json
-import os
+import sys
 
 from xai_sdk import AsyncClient, Client
 from xai_sdk.aio.chat import Chat as AsyncChat
 from xai_sdk.chat import Chunk, Response, system, tool_result, user
 from xai_sdk.proto import chat_pb2
 from xai_sdk.sync.chat import Chat as SyncChat
-from xai_sdk.tools import code_execution, collections_search, image_generation, web_search
+from xai_sdk.tools import code_execution, collections_search, get_tool_call_type, image_generation, web_search
+from . import config as cfg
+from .boogr import Error, Logger, throw_if
+from .results import serialize_value
 
 ToolFunction = Callable[ ..., object | Awaitable[ object ] ]
 
-def throw_if( name: str, value: object ) -> None:
-	"""Validate a required fetcher argument.
+
+class Minion:
+	"""Grok workflow agent with client-managed local tool execution.
 
 	Purpose:
-	    Validates that a required fetcher argument is present and non-empty before provider,
-	    filesystem, or parsing work begins.
+		Orchestrates provider-native model turns and dispatches registered Fonky or
+		other local functions while preserving native responses and hosted tools.
 
-	Args:
-	    name (str): Argument name included in the validation error message.
-	    value (object): Required value checked for ``None``, blank text, or an empty container. Numeric zero and False are valid.
-
-	Returns:
-	    None: Validation succeeds silently; invalid values raise ``ValueError``.
-
-	Raises:
-	    ValueError: Raised when the method cannot satisfy its documented value requirement.
+	Attributes:
+		minion_name (str): Default specialization name.
+		name (str): Configured agent name.
+		model (str): Provider model identifier.
+		instructions (str): System instructions.
+		tools (list[chat_pb2.Tool]): Native tool declarations.
+		functions (dict[str, ToolFunction]): Registered local callables by name.
+		max_turns (int): Maximum model turns per execution.
+		api_key (str): Centralized provider credential.
+		prompt (str): Most recently accepted user prompt.
+		client (Client): Native synchronous client.
+		async_client (AsyncClient): Native asynchronous client.
+		chat_client (Client | AsyncClient | None): Most recent chat creation client.
+		chat (SyncChat | AsyncChat | None): Most recent tool-result recipient.
+		tool_calls (Sequence[chat_pb2.ToolCall]): Most recent local tool requests.
+		result (Response | None): Most recent provider response.
 	"""
-	if value is None:
-		raise ValueError( f'Argument "{name}" cannot be empty!' )
-	if isinstance( value, str ) and (not value.strip( )):
-		raise ValueError( f'Argument "{name}" cannot be empty!' )
-	if isinstance( value, (list, tuple, dict, set) ) and len( value ) == 0:
-		raise ValueError( f'Argument "{name}" cannot be empty!' )
-	
-class Minion:
-    """Grok workflow agent backed by xAI client-side tool calling."""
 
-    minion_name: str = 'Grok Minion'
+	minion_name: str = 'Grok Minion'
+	name: str
+	model: str
+	instructions: str
+	tools: list[ chat_pb2.Tool ]
+	functions: dict[ str, ToolFunction ]
+	max_turns: int
+	api_key: str
+	prompt: str
+	client: Client
+	async_client: AsyncClient
+	chat_client: Client | AsyncClient | None
+	chat: SyncChat | AsyncChat | None
+	tool_calls: Sequence[ chat_pb2.ToolCall ]
+	result: Response | None
 
-    def __init__( self, model: str, instructions: str,
-            tools: Sequence[ chat_pb2.Tool ] | None=None,
-            functions: Sequence[ ToolFunction ] | None=None, max_turns: int=10,
-            api_key: str | None=None, name: str | None=None ) -> None:
-        """Initialize a Grok Minion.
+	def __init__( self, model: str, instructions: str, tools: Sequence[ chat_pb2.Tool ] | None=None, functions: Sequence[ ToolFunction ] | None=None, max_turns: int=10, name: str | None=None ) -> None:
+		"""Initialize a Grok Minion.
 
-        Args:
-            model (str): Grok model identifier.
-            instructions (str): System instructions for the agent.
-            tools (Sequence[chat_pb2.Tool] | None): Optional xAI tool schemas.
-            functions (Sequence[ToolFunction] | None): Optional matching tool callables.
-            max_turns (int): Maximum model turns per execution.
-            api_key (str | None): Optional xAI API key override.
-            name (str | None): Optional name overriding the implementation default.
+		Purpose:
+			Stores configuration, registers native schemas and matching local functions,
+			and initializes the provider clients.
 
-        Returns:
-            None: Configuration and native clients are stored.
-        """
-        throw_if( 'model', model )
-        throw_if( 'instructions', instructions )
-        if max_turns < 1:
-            raise ValueError( 'Argument "max_turns" must be at least 1!' )
-        self.name = name or self.minion_name
-        throw_if( 'name', self.name )
-        self.model = model
-        self.instructions = instructions
-        self.tools = list( tools or [ ] )
-        function_list = list( functions or [ ] )
-        self.functions = { function.__name__: function for function in function_list }
-        if len( self.functions ) != len( function_list ):
-            raise ValueError( 'Argument "functions" must contain unique names!' )
-        self.validate_tools( )
-        self.max_turns = max_turns
-        self.api_key = api_key or os.getenv( 'XAI_API_KEY' )
-        throw_if( 'api_key', self.api_key )
-        self.client = Client( api_key=self.api_key )
-        self.async_client = AsyncClient( api_key=self.api_key )
-        self.result: Response | None = None
+		Args:
+			model (str): Nonblank provider model identifier.
+			instructions (str): Nonblank system instructions.
+			tools (Sequence[chat_pb2.Tool] | None): Optional native tool declarations.
+			functions (Sequence[ToolFunction] | None): Optional matching local callables.
+			max_turns (int): Positive model-turn limit; defaults to 10.
+			name (str | None): Optional nonblank display name.
 
+		Returns:
+			None: Initializes the provider workflow agent.
 
-    def validate_tools( self ) -> None:
-        """Validate local schema-to-callable pairing.
-
-        Returns:
-            None: Local function pairs are validated and hosted tools are retained.
-        """
-        names = [ tool.function.name for tool in self.tools
-            if tool.HasField( 'function' ) ]
-        if len( names ) != len( set( names ) ):
-            raise ValueError( 'Argument "tools" must contain unique function names!' )
-        missing = sorted( set( names ).difference( self.functions ) )
-        extra = sorted( set( self.functions ).difference( names ) )
-        if missing or extra:
-            raise ValueError(
-                f'Grok tools and functions must match exactly; missing={missing}, extra={extra}!'
-            )
-
-
-    @overload
-    def create_chat( self, client: Client ) -> SyncChat: ...
-
-
-    @overload
-    def create_chat( self, client: AsyncClient ) -> AsyncChat: ...
+		Raises:
+			ValueError: If required configuration, tool correspondence or limits are invalid.
+			TypeError: If tool or callable collections are invalid.
+		"""
+		if not isinstance( model, str ) or not model.strip( ):
+			raise ValueError( 'Argument "model" must be a nonblank string!' )
+		if not isinstance( instructions, str ) or not instructions.strip( ):
+			raise ValueError( 'Argument "instructions" must be a nonblank string!' )
+		if type( max_turns ) is not int or max_turns < 1:
+			raise ValueError( 'Argument "max_turns" must be a positive integer!' )
+		self.name = self.minion_name if name is None else name
+		if not isinstance( self.name, str ) or not self.name.strip( ):
+			raise ValueError( 'Argument "name" must be a nonblank string!' )
+		if tools is not None and (not isinstance( tools, Sequence ) or isinstance( tools, (str, bytes, bytearray) )):
+			raise TypeError( 'Argument "tools" must be a sequence of native tools!' )
+		if functions is not None and (not isinstance( functions, Sequence ) or isinstance( functions, (str, bytes, bytearray) )):
+			raise TypeError( 'Argument "functions" must be a sequence of callables!' )
+		self.model = model
+		self.instructions = instructions
+		self.tools = list( tools ) if tools is not None else [ ]
+		function_list = list( functions ) if functions is not None else [ ]
+		if not all( callable( function ) for function in function_list ):
+			raise TypeError( 'Argument "functions" must contain callables!' )
+		self.functions = { function.__name__: function for function in function_list }
+		if len( self.functions ) != len( function_list ):
+			raise ValueError( 'Argument "functions" must contain unique names!' )
+		self.max_turns = max_turns
+		self.api_key = cfg.XAI_API_KEY
+		self.prompt = ''
+		self.result = None
+		self.chat_client = None
+		self.chat = None
+		self.tool_calls = [ ]
+		self.validate_tools( )
+		if not self.api_key.strip( ):
+			raise ValueError( 'Configuration "XAI_API_KEY" cannot be empty!' )
+		self.client = Client( api_key=self.api_key )
+		self.async_client = AsyncClient( api_key=self.api_key )
 
 
-    def create_chat( self, client: Client | AsyncClient ) -> SyncChat | AsyncChat:
-        """Create an isolated provider-native chat.
+	def validate_tools( self ) -> None:
+		"""Validate local schema-to-callable pairing.
 
-        Args:
-            client (Client | AsyncClient): xAI client used to create the chat.
+		Purpose:
+			Enforces exact local function correspondence while retaining native hosted tools.
 
-        Returns:
-            SyncChat | AsyncChat: Provider-native chat instance.
-        """
-        return client.chat.create(
-            model=self.model,
-            messages=[ system( self.instructions ) ],
-            tools=self.tools or None,
-        )
+		Returns:
+			None: Validates the registered configuration.
+		"""
+		names = [ tool.function.name for tool in self.tools if tool.HasField( 'function' ) ]
+		if len( names ) != len( set( names ) ):
+			raise ValueError( 'Argument "tools" must contain unique function names!' )
+		missing = sorted( set( names ).difference( self.functions ) )
+		extra = sorted( set( self.functions ).difference( names ) )
+		if missing or extra:
+			raise ValueError( f'Grok tools and functions must match exactly; missing={missing}, extra={extra}!' )
 
+	@overload
+	def create_chat( self, client: Client ) -> SyncChat:
+		"""Create a synchronous native chat."""
+		...
 
-    def run( self, prompt: str ) -> Response:
-        """Execute the complete Grok workflow synchronously.
+	@overload
+	def create_chat( self, client: AsyncClient ) -> AsyncChat:
+		"""Create an asynchronous native chat."""
+		...
 
-        Args:
-            prompt (str): User input for the workflow.
+	def create_chat( self, client: Client | AsyncClient ) -> SyncChat | AsyncChat:
+		"""Create an isolated provider-native chat.
 
-        Returns:
-            Response: Final provider-native response.
-        """
-        throw_if( 'prompt', prompt )
-        chat = self.create_chat( self.client )
-        chat.append( user( prompt ) )
-        for _ in range( self.max_turns ):
-            response = chat.sample( )
-            chat.append( response )
-            self.result = response
-            if not response.tool_calls:
-                return response
-            self.execute_tools( chat, response.tool_calls )
-        raise RuntimeError( f'Grok workflow exceeded {self.max_turns} model turns!' )
+		Purpose:
+			Creates the chat with configured instructions and native tool declarations.
 
+		Args:
+			client (Client | AsyncClient): Native client for this chat.
 
-    async def run_async( self, prompt: str ) -> Response:
-        """Execute the complete Grok workflow asynchronously.
+		Returns:
+			SyncChat | AsyncChat: Native chat.
 
-        Args:
-            prompt (str): User input for the workflow.
+		Raises:
+			Error: If validation or execution fails.
+		"""
+		try:
+			throw_if( 'client', client )
+			self.chat_client = client
+			return self.chat_client.chat.create( model=self.model, messages=[ system( self.instructions ) ], tools=self.tools or None )
+		except Error:
+			raise
+		except Exception as e:
+			if 'fonky.boogr' in sys.modules and isinstance( e, sys.modules[ 'fonky.boogr' ].Error ):
+				raise
+			exception = Error( e )
+			exception.module = 'grok'
+			exception.cause = 'Minion'
+			exception.method = 'create_chat( self, client: Client | AsyncClient ) -> SyncChat | AsyncChat'
+			Logger( ).write( exception )
+			raise exception
 
-        Returns:
-            Response: Final provider-native response.
-        """
-        throw_if( 'prompt', prompt )
-        chat = self.create_chat( self.async_client )
-        chat.append( user( prompt ) )
-        for _ in range( self.max_turns ):
-            response = await chat.sample( )
-            chat.append( response )
-            self.result = response
-            if not response.tool_calls:
-                return response
-            await self.execute_tools_async( chat, response.tool_calls )
-        raise RuntimeError( f'Grok workflow exceeded {self.max_turns} model turns!' )
+	def run( self, prompt: str ) -> Response:
+		"""Execute the Grok workflow.
 
+		Purpose:
+			Processes native model turns and only client-side tool calls.
 
-    async def stream( self, prompt: str ) -> AsyncIterator[ tuple[ Response, Chunk ] ]:
-        """Stream the complete Grok workflow across tool turns.
+		Args:
+			prompt (str): Nonblank user input.
 
-        Args:
-            prompt (str): User input for the workflow.
+		Returns:
+			Response: Final native response.
 
-        Yields:
-            tuple[Response, Chunk]: Provider-native response and incremental chunk.
-        """
-        throw_if( 'prompt', prompt )
-        chat = self.create_chat( self.async_client )
-        chat.append( user( prompt ) )
-        for _ in range( self.max_turns ):
-            response: Response | None = None
-            async for response, chunk in chat.stream( ):
-                self.result = response
-                yield response, chunk
-            if response is None:
-                raise RuntimeError( 'Grok streaming returned no response!' )
-            chat.append( response )
-            if not response.tool_calls:
-                return
-            await self.execute_tools_async( chat, response.tool_calls )
-        raise RuntimeError( f'Grok workflow exceeded {self.max_turns} model turns!' )
+		Raises:
+			Error: If validation or execution fails.
+		"""
+		try:
+			throw_if( 'prompt', prompt )
+			if not isinstance( prompt, str ):
+				raise TypeError( 'Argument "prompt" must be a string!' )
+			self.prompt = prompt
+			self.result = None
+			chat = self.create_chat( self.client )
+			chat.append( user( self.prompt ) )
+			for _ in range( self.max_turns ):
+				response = chat.sample( )
+				self.result = response
+				chat.append( response )
+				tool_calls = [ call for call in response.tool_calls if get_tool_call_type( call ) == 'client_side_tool' ]
+				if not tool_calls:
+					return response
+				self.execute_tools( chat, tool_calls )
+			raise RuntimeError( f'Grok workflow exceeded {self.max_turns} model turns!' )
+		except Error:
+			raise
+		except Exception as e:
+			if 'fonky.boogr' in sys.modules and isinstance( e, sys.modules[ 'fonky.boogr' ].Error ):
+				raise
+			exception = Error( e )
+			exception.module = 'grok'
+			exception.cause = 'Minion'
+			exception.method = 'run( self, prompt: str ) -> Response'
+			Logger( ).write( exception )
+			raise exception
 
+	async def run_async( self, prompt: str ) -> Response:
+		"""Execute the Grok workflow.
 
-    def execute_tools( self, chat: SyncChat,
-            tool_calls: Sequence[ chat_pb2.ToolCall ] ) -> None:
-        """Execute and append synchronous tool results.
+		Purpose:
+			Processes native model turns and only client-side tool calls.
 
-        Args:
-            chat (SyncChat): Native chat receiving tool results.
-            tool_calls (Sequence[chat_pb2.ToolCall]): Requested xAI tool calls.
+		Args:
+			prompt (str): Nonblank user input.
 
-        Returns:
-            None: Correlated results are appended to the chat.
-        """
-        for tool_call in tool_calls:
-            function = self.functions.get( tool_call.function.name )
-            if function is None:
-                raise ValueError(
-                    f'Grok requested an unregistered tool: "{tool_call.function.name}"!'
-                )
-            arguments = self.parse_arguments( tool_call.function.arguments )
-            output = function( **arguments )
-            if isawaitable( output ):
-                raise TypeError( f'Tool "{tool_call.function.name}" requires async execution!' )
-            chat.append( tool_result(
-                self.serialize_result( output ), tool_call_id=tool_call.id
-            ) )
+		Returns:
+			Response: Final native response.
 
+		Raises:
+			Error: If validation or execution fails.
+		"""
+		try:
+			throw_if( 'prompt', prompt )
+			if not isinstance( prompt, str ):
+				raise TypeError( 'Argument "prompt" must be a string!' )
+			self.prompt = prompt
+			self.result = None
+			chat = self.create_chat( self.async_client )
+			chat.append( user( self.prompt ) )
+			for _ in range( self.max_turns ):
+				response = await chat.sample( )
+				self.result = response
+				chat.append( response )
+				tool_calls = [ call for call in response.tool_calls if get_tool_call_type( call ) == 'client_side_tool' ]
+				if not tool_calls:
+					return response
+				await self.execute_tools_async( chat, tool_calls )
+			raise RuntimeError( f'Grok workflow exceeded {self.max_turns} model turns!' )
+		except Error:
+			raise
+		except Exception as e:
+			if 'fonky.boogr' in sys.modules and isinstance( e, sys.modules[ 'fonky.boogr' ].Error ):
+				raise
+			exception = Error( e )
+			exception.module = 'grok'
+			exception.cause = 'Minion'
+			exception.method = 'run_async( self, prompt: str ) -> Response'
+			Logger( ).write( exception )
+			raise exception
 
-    async def execute_tools_async( self, chat: AsyncChat,
-            tool_calls: Sequence[ chat_pb2.ToolCall ] ) -> None:
-        """Execute and append asynchronous tool results.
+	async def stream( self, prompt: str ) -> AsyncIterator[ tuple[ Response, Chunk ] ]:
+		"""Execute the Grok workflow.
 
-        Args:
-            chat (AsyncChat): Native async chat receiving tool results.
-            tool_calls (Sequence[chat_pb2.ToolCall]): Requested xAI tool calls.
+		Purpose:
+			Processes native model turns and only client-side tool calls.
 
-        Returns:
-            None: Correlated results are appended to the chat.
-        """
-        for tool_call in tool_calls:
-            function = self.functions.get( tool_call.function.name )
-            if function is None:
-                raise ValueError(
-                    f'Grok requested an unregistered tool: "{tool_call.function.name}"!'
-                )
-            arguments = self.parse_arguments( tool_call.function.arguments )
-            if iscoroutinefunction( function ):
-                output = await function( **arguments )
-            else:
-                output = await asyncio.to_thread( function, **arguments )
-                if isawaitable( output ):
-                    output = await output
-            chat.append( tool_result(
-                self.serialize_result( output ), tool_call_id=tool_call.id
-            ) )
+		Args:
+			prompt (str): Nonblank user input.
 
+		Yields:
+			tuple[Response, Chunk]: Native response and chunk.
 
-    @staticmethod
-    def parse_arguments( arguments: str ) -> dict[ str, object ]:
-        """Parse and validate model-supplied JSON arguments.
+		Raises:
+			Error: If validation or execution fails.
+		"""
+		try:
+			throw_if( 'prompt', prompt )
+			if not isinstance( prompt, str ):
+				raise TypeError( 'Argument "prompt" must be a string!' )
+			self.prompt = prompt
+			self.result = None
+			chat = self.create_chat( self.async_client )
+			chat.append( user( self.prompt ) )
+			for _ in range( self.max_turns ):
+				response: Response | None = None
+				async for response, chunk in chat.stream( ):
+					self.result = response
+					yield response, chunk
+				if response is None:
+					raise RuntimeError( 'Grok streaming returned no response!' )
+				chat.append( response )
+				tool_calls = [ call for call in response.tool_calls if get_tool_call_type( call ) == 'client_side_tool' ]
+				if not tool_calls:
+					return
+				await self.execute_tools_async( chat, tool_calls )
+			raise RuntimeError( f'Grok workflow exceeded {self.max_turns} model turns!' )
+		except Error:
+			raise
+		except Exception as e:
+			if 'fonky.boogr' in sys.modules and isinstance( e, sys.modules[ 'fonky.boogr' ].Error ):
+				raise
+			exception = Error( e )
+			exception.module = 'grok'
+			exception.cause = 'Minion'
+			exception.method = 'stream( self, prompt: str ) -> AsyncIterator[ tuple[ Response, Chunk ] ]'
+			Logger( ).write( exception )
+			raise exception
 
-        Args:
-            arguments (str): JSON object supplied by Grok.
+	def execute_tools( self, chat: SyncChat, tool_calls: Sequence[ chat_pb2.ToolCall ] ) -> None:
+		"""Execute local Grok tool calls.
 
-        Returns:
-            dict[str, object]: Validated keyword arguments.
-        """
-        values = json.loads( arguments )
-        if not isinstance( values, dict ):
-            raise TypeError( 'Tool arguments must be a JSON object!' )
-        return values
+		Purpose:
+			Dispatches registered local functions and appends correlated results to the active chat.
 
+		Args:
+			chat (SyncChat): Native chat receiving tool results.
+			tool_calls (Sequence[chat_pb2.ToolCall]): Nonempty local tool requests.
 
-    @staticmethod
-    def serialize_result( result: object ) -> str:
-        """Serialize a local tool result.
+		Returns:
+			None: Appends results to the native chat.
 
-        Args:
-            result (object): Value returned by a tool.
+		Raises:
+			Error: If validation or execution fails.
+		"""
+		try:
+			throw_if( 'chat', chat )
+			throw_if( 'tool_calls', tool_calls )
+			if not isinstance( tool_calls, Sequence ) or isinstance( tool_calls, (str, bytes, bytearray) ):
+				raise TypeError( 'Argument "tool_calls" must be a sequence!' )
+			self.chat = chat
+			self.tool_calls = tool_calls
+			recipient = self.chat
+			calls = self.tool_calls
+			for tool_call in calls:
+				function = self.functions.get( tool_call.function.name )
+				if function is None:
+					raise ValueError( f'Grok requested an unregistered tool: "{tool_call.function.name}"!' )
+				arguments = self.parse_arguments( tool_call.function.arguments )
+				if iscoroutinefunction( function ):
+					raise TypeError( f'Tool "{tool_call.function.name}" requires async execution!' )
+				output = function( **arguments )
+				if isawaitable( output ):
+					if asyncio.iscoroutine( output ):
+						output.close( )
+					raise TypeError( f'Tool "{tool_call.function.name}" requires async execution!' )
+				recipient.append( tool_result( self.serialize_result( output ), tool_call_id=tool_call.id ) )
+		except Error:
+			raise
+		except Exception as e:
+			if 'fonky.boogr' in sys.modules and isinstance( e, sys.modules[ 'fonky.boogr' ].Error ):
+				raise
+			exception = Error( e )
+			exception.module = 'grok'
+			exception.cause = 'Minion'
+			exception.method = 'execute_tools( self, chat: SyncChat, tool_calls: Sequence[ chat_pb2.ToolCall ] ) -> None'
+			Logger( ).write( exception )
+			raise exception
 
-        Returns:
-            str: Provider-compatible result content.
-        """
-        return result if isinstance( result, str ) else json.dumps( result, default=str )
+	async def execute_tools_async( self, chat: AsyncChat, tool_calls: Sequence[ chat_pb2.ToolCall ] ) -> None:
+		"""Execute local Grok tool calls.
+
+		Purpose:
+			Dispatches registered local functions and appends correlated results to the active chat.
+
+		Args:
+			chat (AsyncChat): Native chat receiving tool results.
+			tool_calls (Sequence[chat_pb2.ToolCall]): Nonempty local tool requests.
+
+		Returns:
+			None: Appends results to the native chat.
+
+		Raises:
+			Error: If validation or execution fails.
+		"""
+		try:
+			throw_if( 'chat', chat )
+			throw_if( 'tool_calls', tool_calls )
+			if not isinstance( tool_calls, Sequence ) or isinstance( tool_calls, (str, bytes, bytearray) ):
+				raise TypeError( 'Argument "tool_calls" must be a sequence!' )
+			self.chat = chat
+			self.tool_calls = tool_calls
+			recipient = self.chat
+			calls = self.tool_calls
+			for tool_call in calls:
+				function = self.functions.get( tool_call.function.name )
+				if function is None:
+					raise ValueError( f'Grok requested an unregistered tool: "{tool_call.function.name}"!' )
+				arguments = self.parse_arguments( tool_call.function.arguments )
+				if iscoroutinefunction( function ):
+					output = await function( **arguments )
+				else:
+					output = await asyncio.to_thread( function, **arguments )
+					if isawaitable( output ):
+						output = await output
+				recipient.append( tool_result( self.serialize_result( output ), tool_call_id=tool_call.id ) )
+		except Error:
+			raise
+		except Exception as e:
+			if 'fonky.boogr' in sys.modules and isinstance( e, sys.modules[ 'fonky.boogr' ].Error ):
+				raise
+			exception = Error( e )
+			exception.module = 'grok'
+			exception.cause = 'Minion'
+			exception.method = 'execute_tools_async( self, chat: AsyncChat, tool_calls: Sequence[ chat_pb2.ToolCall ] ) -> None'
+			Logger( ).write( exception )
+			raise exception
+
+	@staticmethod
+	def parse_arguments( arguments: str ) -> dict[ str, object ]:
+		"""Parse model-supplied arguments.
+
+		Purpose:
+			Decodes external JSON without rejecting a valid empty keyword object.
+
+		Args:
+			arguments (str): JSON object text supplied by the provider.
+
+		Returns:
+			dict[str, object]: Decoded keyword arguments.
+
+		Raises:
+			Error: If validation or execution fails.
+		"""
+		try:
+			throw_if( 'arguments', arguments )
+			if not isinstance( arguments, str ):
+				raise TypeError( 'Tool arguments must be JSON text!' )
+			values = json.loads( arguments )
+			if not isinstance( values, dict ):
+				raise TypeError( 'Tool arguments must be a JSON object!' )
+			return values
+		except Error:
+			raise
+		except Exception as e:
+			if 'fonky.boogr' in sys.modules and isinstance( e, sys.modules[ 'fonky.boogr' ].Error ):
+				raise
+			exception = Error( e )
+			exception.module = 'grok'
+			exception.cause = 'Minion'
+			exception.method = 'parse_arguments( arguments: str ) -> dict[ str, object ]'
+			Logger( ).write( exception )
+			raise exception
+
+	@staticmethod
+	def serialize_result( result: object ) -> str:
+		"""Serialize a local tool result.
+
+		Purpose:
+			Preserves text and JSON-compatible structured results at the provider boundary.
+
+		Args:
+			result (object): Tool output, including null and empty values.
+
+		Returns:
+			str: Provider-compatible result content.
+
+		Raises:
+			Error: If validation or execution fails.
+		"""
+		try:
+			if isinstance( result, str ):
+				return result
+			return json.dumps( serialize_value( result ), ensure_ascii=False, allow_nan=False )
+		except Error:
+			raise
+		except Exception as e:
+			if 'fonky.boogr' in sys.modules and isinstance( e, sys.modules[ 'fonky.boogr' ].Error ):
+				raise
+			exception = Error( e )
+			exception.module = 'grok'
+			exception.cause = 'Minion'
+			exception.method = 'serialize_result( result: object ) -> str'
+			Logger( ).write( exception )
+			raise exception
 
 
 class DataMinion( Minion ):
-    """Grok Minion specialized for data workflows."""
+	"""Grok Minion specialized for data workflows.
 
-    minion_name: str = 'Data Minion'
+	Purpose:
+		Provides the Data Minion specialization of the native Grok workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
+
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+
+	minion_name: str = 'Data Minion'
 
 
 class GovernanceMinion( Minion ):
-    """Grok Minion specialized for governance workflows."""
+	"""Grok Minion specialized for governance workflows.
 
-    minion_name: str = 'Governance Minion'
+	Purpose:
+		Provides the Governance Minion specialization of the native Grok workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+
+	minion_name: str = 'Governance Minion'
 
 
 class ResearchMinion( Minion ):
-    """Grok Minion specialized for research workflows."""
+	"""Grok Minion specialized for research workflows.
 
-    minion_name: str = 'Research Minion'
+	Purpose:
+		Provides the Research Minion specialization of the native Grok workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
+
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+
+	minion_name: str = 'Research Minion'
 
 
 class CodingMinion( Minion ):
-    """Grok Minion specialized for software workflows."""
+	"""Grok Minion specialized for software workflows.
 
-    minion_name: str = 'Coding Minion'
+	Purpose:
+		Provides the Coding Minion specialization of the native Grok workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
+
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+
+	minion_name: str = 'Coding Minion'
 
 
 class WritingMinion( Minion ):
-    """Grok Minion specialized for writing workflows."""
+	"""Grok Minion specialized for writing workflows.
 
-    minion_name: str = 'Writing Minion'
+	Purpose:
+		Provides the Writing Minion specialization of the native Grok workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
+
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+
+	minion_name: str = 'Writing Minion'
 
 
 class PlanningMinion( Minion ):
-    """Grok Minion specialized for planning workflows."""
+	"""Grok Minion specialized for planning workflows.
 
-    minion_name: str = 'Planning Minion'
+	Purpose:
+		Provides the Planning Minion specialization of the native Grok workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
+
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+
+	minion_name: str = 'Planning Minion'
 
 
 class ComplianceMinion( Minion ):
-    """Grok Minion specialized for compliance, legal, and budget workflows."""
+	"""Grok Minion specialized for compliance, legal, and budget workflows.
 
-    minion_name: str = 'Compliance Minion'
+	Purpose:
+		Provides the Compliance Minion specialization of the native Grok workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
+
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+
+	minion_name: str = 'Compliance Minion'
 
 
 class BusinessMinion( Minion ):
-    """Grok Minion specialized for business, finance, and marketing workflows."""
+	"""Grok Minion specialized for business, finance, and marketing workflows.
 
-    minion_name: str = 'Business Minion'
+	Purpose:
+		Provides the Business Minion specialization of the native Grok workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
+
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+
+	minion_name: str = 'Business Minion'
 
 
 class ImageGenerationMinion( Minion ):
-    """Grok Minion specialized for image-generation workflows."""
+	"""Grok Minion specialized for image-generation workflows.
 
-    minion_name: str = 'Image Generation Minion'
+	Purpose:
+		Provides the Image Generation Minion specialization of the native Grok workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
+
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+
+	minion_name: str = 'Image Generation Minion'
 
 
 class ImageAnalysisMinion( Minion ):
-    """Grok Minion specialized for image-analysis workflows."""
+	"""Grok Minion specialized for image-analysis workflows.
 
-    minion_name: str = 'Image Analysis Minion'
+	Purpose:
+		Provides the Image Analysis Minion specialization of the native Grok workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
+
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+
+	minion_name: str = 'Image Analysis Minion'
 
 
 class ImageEditingMinion( Minion ):
-    """Grok Minion specialized for image-editing workflows."""
+	"""Grok Minion specialized for image-editing workflows.
 
-    minion_name: str = 'Image Editing Minion'
+	Purpose:
+		Provides the Image Editing Minion specialization of the native Grok workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
+
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+
+	minion_name: str = 'Image Editing Minion'
 
 
 class TranslationMinion( Minion ):
-    """Grok Minion specialized for translation workflows."""
+	"""Grok Minion specialized for translation workflows.
 
-    minion_name: str = 'Translation Minion'
+	Purpose:
+		Provides the Translation Minion specialization of the native Grok workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
+
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+
+	minion_name: str = 'Translation Minion'
 
 
 class TranscriptionMinion( Minion ):
-    """Grok Minion specialized for transcription workflows."""
+	"""Grok Minion specialized for transcription workflows.
 
-    minion_name: str = 'Transcription Minion'
+	Purpose:
+		Provides the Transcription Minion specialization of the native Grok workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
+
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+
+	minion_name: str = 'Transcription Minion'
 
 
 class SpeechMinion( Minion ):
-    """Grok Minion specialized for speech workflows."""
+	"""Grok Minion specialized for speech workflows.
 
-    minion_name: str = 'Speech Minion'
+	Purpose:
+		Provides the Speech Minion specialization of the native Grok workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
+
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+
+	minion_name: str = 'Speech Minion'
+
 
 __all__: list[ str ] = [ 'BusinessMinion', 'CodingMinion', 'ComplianceMinion', 'DataMinion',
-        'GovernanceMinion', 'ImageAnalysisMinion', 'ImageEditingMinion', 'ImageGenerationMinion',
-        'Minion', 'PlanningMinion', 'ResearchMinion', 'SpeechMinion', 'ToolFunction',
-        'TranscriptionMinion', 'TranslationMinion', 'WritingMinion', 'code_execution',
-        'collections_search', 'image_generation', 'web_search', ]
+	'GovernanceMinion', 'ImageAnalysisMinion', 'ImageEditingMinion', 'ImageGenerationMinion',
+	'Minion', 'PlanningMinion', 'ResearchMinion', 'SpeechMinion', 'ToolFunction',
+	'TranscriptionMinion', 'TranslationMinion', 'WritingMinion', 'code_execution',
+	'collections_search', 'image_generation', 'web_search', ]

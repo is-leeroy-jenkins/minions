@@ -14,11 +14,10 @@
          Copyright © 2026 Terry D. Eppler
 
      Permission is hereby granted, free of charge, to any person obtaining a copy
-     of this software and associated documentation files (the “Software”),
-     to deal in the Software without restriction,
-     including without limitation the rights to use, copy, modify, merge, publish,
-     distribute, sublicense, and/or sell copies of the Software,
-     and to permit persons to whom the Software is furnished to do so,
+     of this software and associated documentation files (the “Software”), to deal
+     in the Software without restriction, including without limitation the rights
+     to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+     of the Software, and to permit persons to whom the Software is furnished to do so,
      subject to the following conditions:
 
      The above copyright notice and this permission notice shall be included in all
@@ -42,134 +41,209 @@
 
 import os
 from pathlib import Path
+from .boogr import Error, Logger, throw_if
 
 # -------------- APP-LEVEL UTILITIES -------------
 
-def get_bool( name: str, default: bool = False ) -> bool:
+def get_bool( name: str, default: bool=False ) -> bool:
 	"""Read a Boolean environment variable.
 
 	Purpose:
-		Converts environment-variable text into a deterministic Boolean value. Missing
-		variables return the caller-provided default. Values of ``1``, ``true``, ``yes``,
-		``y``, and ``on`` are treated as ``True``; all other defined values are treated as
-		``False``.
+		Parses a recognized Boolean representation. An absent variable returns the supplied
+		default; an unrecognized defined value is rejected.
 
 	Args:
-		name (str): Environment variable name.
-		default (bool): Default value used when the environment variable is not defined.
+		name (str): Nonblank environment variable name.
+		default (bool): Default value when the variable is absent; defaults to False.
 
 	Returns:
-		Parsed Boolean value, or the original default value when parsing fails.
+		bool: Parsed Boolean value or the supplied default.
+
+	Raises:
+		Error: If the argument or defined environment value is invalid.
 	"""
 	try:
 		throw_if( 'name', name )
+		if not isinstance( name, str ):
+			raise TypeError( 'Argument "name" must be a string!' )
+		if not isinstance( default, bool ):
+			raise TypeError( 'Argument "default" must be a Boolean!' )
 		value = os.getenv( name )
-		return default if value is None else value.strip( ).lower( ) in (
-				'1',
-				'true',
-				'yes',
-				'y',
-				'on'
-		)
-	except Exception:
-		return default
+		if value is None:
+			return default
+		value = value.strip( ).lower( )
+		if value in ('1', 'true', 'yes', 'y', 'on'):
+			return True
+		if value in ('0', 'false', 'no', 'n', 'off'):
+			return False
+		raise ValueError( f'Environment variable "{name}" must contain a Boolean value!' )
+	except Exception as e:
+		exception = Error( e )
+		exception.module = 'config'
+		exception.cause = 'get_bool'
+		exception.method = 'get_bool( name: str, default: bool=False ) -> bool'
+		Logger( ).write( exception )
+		raise exception
+
 
 def get_int( name: str, default: int ) -> int:
 	"""Read an integer environment variable.
 
 	Purpose:
-		Parses an optional environment variable as an integer while preserving a safe
-		default when the variable is missing, empty, or invalid. This keeps module import
-		safe even when deployment configuration is incomplete.
+		Converts environment text into an integer. An absent or empty variable returns the
+		supplied default; malformed nonempty values are rejected.
 
 	Args:
-		name (str): Environment variable name.
-		default (int): Default integer value used when parsing is not possible.
+		name (str): Nonblank environment variable name.
+		default (int): Integer default, excluding Boolean values.
 
 	Returns:
-		Parsed integer value or the supplied default value.
+		int: Parsed integer value or the supplied default.
+
+	Raises:
+		Error: If an argument or defined environment value is invalid.
 	"""
 	try:
 		throw_if( 'name', name )
+		if not isinstance( name, str ):
+			raise TypeError( 'Argument "name" must be a string!' )
+		throw_if( 'default', default )
+		if not isinstance( default, int ) or isinstance( default, bool ):
+			raise TypeError( 'Argument "default" must be an integer!' )
 		value = os.getenv( name )
-		return default if value in (None, '') else int( str( value ).strip( ) )
-	except Exception:
-		return default
+		return default if value in (None, '') else int( value )
+	except Exception as e:
+		exception = Error( e )
+		exception.module = 'config'
+		exception.cause = 'get_int'
+		exception.method = 'get_int( name: str, default: int ) -> int'
+		Logger( ).write( exception )
+		raise exception
+
 
 def get_float( name: str, default: float ) -> float:
 	"""Read a floating-point environment variable.
 
 	Purpose:
-		Parses an optional environment variable as a float while preserving a safe default
-		when the variable is missing, empty, or invalid. This helper supports numeric
-		configuration without making module import dependent on perfect environment state.
+		Converts environment text into a floating-point number. An absent or empty variable
+		returns the supplied default; malformed nonempty values are rejected.
 
 	Args:
-		name (str): Environment variable name.
-		default (float): Default floating-point value used when parsing is not possible.
+		name (str): Nonblank environment variable name.
+		default (float): Numeric default; integers are accepted, but Booleans are not.
 
 	Returns:
-		Parsed floating-point value or the supplied default value.
+		float: Parsed floating-point value or the supplied numeric default.
+
+	Raises:
+		Error: If an argument or defined environment value is invalid.
 	"""
 	try:
 		throw_if( 'name', name )
+		if not isinstance( name, str ):
+			raise TypeError( 'Argument "name" must be a string!' )
+		throw_if( 'default', default )
+		if not isinstance( default, (int, float) ) or isinstance( default, bool ):
+			raise TypeError( 'Argument "default" must be numeric!' )
 		value = os.getenv( name )
-		return default if value in (None, '') else float( str( value ).strip( ) )
-	except Exception:
-		return default
+		return default if value in (None, '') else float( value )
+	except Exception as e:
+		exception = Error( e )
+		exception.module = 'config'
+		exception.cause = 'get_float'
+		exception.method = 'get_float( name: str, default: float ) -> float'
+		Logger( ).write( exception )
+		raise exception
+
 
 def get_path( name: str, default: Path ) -> Path:
 	"""Read a path environment variable.
 
 	Purpose:
-		Resolves optional filesystem configuration from the environment. Missing variables
-		return the resolved default path, and invalid values fall back to the resolved
-		default path rather than interrupting module import.
+		Resolves the supplied environment path, or the default path when the variable is absent
+		or empty. Invalid arguments and path resolution failures are propagated.
 
 	Args:
-		name (str): Environment variable name.
-		default (Path): Default path used when the environment variable is not defined.
+		name (str): Nonblank environment variable name.
+		default (Path): Default filesystem path.
 
 	Returns:
-		Resolved path value or the resolved default path.
+		Path: Resolved environment path or resolved default path.
+
+	Raises:
+		Error: If an argument or path resolution is invalid.
 	"""
 	try:
 		throw_if( 'name', name )
 		throw_if( 'default', default )
+		if not isinstance( name, str ):
+			raise TypeError( 'Argument "name" must be a string!' )
+		if not isinstance( default, Path ):
+			raise TypeError( 'Argument "default" must be a Path!' )
 		value = os.getenv( name )
 		return Path( value ).resolve( ) if value else default.resolve( )
-	except Exception:
-		return default.resolve( )
+	except Exception as e:
+		exception = Error( e )
+		exception.module = 'config'
+		exception.cause = 'get_path'
+		exception.method = 'get_path( name: str, default: Path ) -> Path'
+		Logger( ).write( exception )
+		raise exception
+
 
 def get_text( name: str, default: str ) -> str:
 	"""Read a text environment variable.
 
 	Purpose:
-		Returns an environment variable as text while preserving the supplied default when
-		the variable is missing or empty. This keeps optional configuration centralized and
-		stable for callers that import the module early in application startup.
+		Returns the environment value unchanged. An absent or empty variable returns the
+		supplied default, which may itself be an empty string.
 
 	Args:
-		name (str): Environment variable name.
-		default (str): Default text value.
+		name (str): Nonblank environment variable name.
+		default (str): Default text; an empty string is valid.
 
 	Returns:
-		Environment value or supplied default.
+		str: Environment value or supplied default.
+
+	Raises:
+		Error: If an argument is invalid.
 	"""
 	try:
 		throw_if( 'name', name )
+		if not isinstance( name, str ):
+			raise TypeError( 'Argument "name" must be a string!' )
+		if not isinstance( default, str ):
+			raise TypeError( 'Argument "default" must be a string!' )
 		value = os.getenv( name )
-		return default if value in (None, '') else str( value )
-	except Exception:
-		return default
+		return default if value in (None, '') else value
+	except Exception as e:
+		exception = Error( e )
+		exception.module = 'config'
+		exception.cause = 'get_text'
+		exception.method = 'get_text( name: str, default: str ) -> str'
+		Logger( ).write( exception )
+		raise exception
 
 # ------ CONSTANTS  -------------------
 
-BASE_DIR = Path( __file__ ).resolve( ).parent
-ROOT_DIR = Path( __file__ ).resolve( ).parent
-LOG_DIR: Path = get_path( 'LOG_DIR', ROOT_DIR / 'logging' )
-LOG_PATH: str = get_text( 'LOG_PATH', str( LOG_DIR / 'Exceptions.db' ) )
-LOG_FILE: str = get_text( 'LOG_FILE', 'Exceptions' )
+BASE_DIR: Path = Path( __file__ ).resolve( ).parent
+ROOT_DIR: Path = BASE_DIR
+
+# ------ MODEL PROVIDER CREDENTIALS  -------------------
+
+OPENAI_API_KEY: str = os.getenv( 'OPENAI_API_KEY', '' )
+GOOGLE_API_KEY: str = os.getenv( 'GOOGLE_API_KEY', '' )
+GEMINI_API_KEY: str = os.getenv( 'GEMINI_API_KEY', '' )
+ANTHROPIC_API_KEY: str = os.getenv( 'ANTHROPIC_API_KEY', '' )
+CLAUDE_API_KEY: str = ANTHROPIC_API_KEY
+XAI_API_KEY: str = os.getenv( 'XAI_API_KEY', '' )
+MISTRAL_API_KEY: str = os.getenv( 'MISTRAL_API_KEY', '' )
+
+# ------ LOGGING  -------------------
+
+LOG_DIR: Path = Path( os.getenv( 'LOG_DIR' ) or ROOT_DIR / 'logging' ).resolve( )
+LOG_PATH: str = os.getenv( 'LOG_PATH' ) or str( LOG_DIR / 'Exceptions.db' )
+LOG_FILE: str = os.getenv( 'LOG_FILE' ) or 'Exceptions'
 
 # ------ MODELS  -------------------
 
@@ -188,6 +262,5 @@ CLAUDE_MODELS = [ 'claude-fable-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-
 		'claude-haiku-4-5-20251001', ]
 
 MISTRAL_MODELS = [ 'mistral-medium-latest', 'mistral-large-latest',
-        'mistral-small-latest', 'codestral-latest',
-        'ministral-14b-latest', 'ministral-8b-latest',
-        'ministral-3b-latest', ]
+		'mistral-small-latest', 'codestral-latest',
+		'ministral-14b-latest', 'ministral-8b-latest', 'ministral-3b-latest', ]

@@ -1,52 +1,42 @@
 '''
-  ******************************************************************************************
-      Assembly:                Fonky
+    ******************************************************************************************
+      Assembly:                minions
       Filename:                boogr.py
       Author:                  Terry D. Eppler
       Created:                 05-31-2022
 
       Last Modified By:        Terry D. Eppler
       Last Modified On:        05-01-2026
-  ******************************************************************************************
-  <copyright file="boogr.py" company="Terry D. Eppler">
+    ******************************************************************************************
+    <copyright file="boogr.py" company="Terry D. Eppler">
 
 	 boogr.py
 
      Permission is hereby granted, free of charge, to any person obtaining a copy
-     of this software and associated documentation files (the “Software”),
-     to deal in the Software without restriction,
-     including without limitation the rights to use,
-     copy, modify, merge, publish, distribute, sublicense,
-     and/or sell copies of the Software,
-     and to permit persons to whom the Software is furnished to do so,
+     of this software and associated documentation files (the “Software”), to deal
+     in the Software without restriction, including without limitation the rights
+     to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+     of the Software, and to permit persons to whom the Software is furnished to do so,
      subject to the following conditions:
 
      The above copyright notice and this permission notice shall be included in all
      copies or substantial portions of the Software.
 
      THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
-     INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-     FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT.
-     IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
-     DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
-     ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-     DEALINGS IN THE SOFTWARE.
+     INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+     PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+     HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+     CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE
+     OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-     You can contact me at:  terryeppler@gmail.com or eppler.terry@epa.gov
+     You can contact me at: terryeppler@gmail.com or eppler.terry@epa.gov
 
-  </copyright>
-  <summary>
-    Provides exception wrapping and SQLite-backed exception logging for Fonky.
-
-    Purpose:
-        Defines the lightweight Error wrapper used throughout Fonky exception handlers and the
-        Logger utility used to persist wrapped exception details to the configured SQLite logging
-        database. The module centralizes error metadata capture so fetchers, loaders, processors,
-        scrapers, and tool adapters can report failures consistently without duplicating database
-        setup or traceback extraction logic.
-  </summary>
-  ******************************************************************************************
-  '''
+    </copyright>
+    <summary>
+        Provides shared argument validation and SQLite-backed exception diagnostics for Minions.
+    </summary>
+    ******************************************************************************************
+'''
 from __future__ import annotations
 
 import os
@@ -59,17 +49,41 @@ from pathlib import Path
 from typing import Any, List
 from urllib.parse import quote, quote_plus
 
-from . import config as cfg
-
 HEADLESS = ("STREAMLIT_SERVER_RUNNING" in os.environ
             or "streamlit" in os.environ.get( "PYTHONPATH", "" ).lower( ))
+
+
+def throw_if( name: str, value: object ) -> None:
+	"""Validate that a required argument has a usable value.
+
+	Purpose:
+		Rejects missing values, blank text, and empty required collections while preserving
+		valid numeric zero and Boolean False values.
+
+	Args:
+		name (str): Name of the argument being validated.
+		value (object): Required value to validate.
+
+	Returns:
+		None: Validation succeeds without returning a value.
+
+	Raises:
+		ValueError: If value is None, blank text, or an empty list, tuple, dictionary, or set.
+	"""
+	if value is None:
+		raise ValueError( f'Argument "{name}" cannot be empty!' )
+	if isinstance( value, str ) and not value.strip( ):
+		raise ValueError( f'Argument "{name}" cannot be empty!' )
+	if isinstance( value, (list, tuple, dict, set) ) and len( value ) == 0:
+		raise ValueError( f'Argument "{name}" cannot be empty!' )
+
 
 def redact_credentials( text: str, recognize_fields: bool=True ) -> str:
 	"""Redact configured credentials and recognizable authentication values.
 
 	Purpose:
 		Protects diagnostic text and serialized request metadata at an output boundary.
-		Recognizes configured secrets, their URL-encoded representations, common
+		Recognizes configured model-provider secrets, their URL-encoded representations,
 		credential assignments, authorization tokens, and NASA FIRMS map-key paths.
 
 	Args:
@@ -79,20 +93,18 @@ def redact_credentials( text: str, recognize_fields: bool=True ) -> str:
 
 	Returns:
 		str: Text with recognized credential values replaced by a redaction marker.
+
+	Raises:
+		TypeError: If text is not a string or recognize_fields is not a Boolean.
 	"""
-	secrets = (
-		cfg.AIRNOW_API_KEY, cfg.CLAUDE_API_KEY, cfg.CONGRESS_API_KEY,
-		cfg.CHROMA_API_KEY, cfg.CENSUS_API_KEY, cfg.DATAGOV_API_KEY,
-		cfg.GEOAPIFY_API_KEY, cfg.GEOCODING_API_KEY, cfg.GEMINI_API_KEY,
-		cfg.GOOGLE_API_KEY, cfg.GOVINFO_API_KEY, cfg.GOOGLE_WEATHER_API_KEY,
-		cfg.HUGGINGFACE_API_KEY, cfg.IPINFO_API_KEY, cfg.OPENAI_API_KEY,
-		cfg.PINECONE_API_KEY, cfg.LANGSMITH_API_KEY, cfg.LLAMAINDEX_API_KEY,
-		cfg.LLAMACLOUD_API_KEY, cfg.MISTRAL_API_KEY, cfg.NASA_API_KEY,
-		cfg.NASA_EARTHDATA_TOKEN, cfg.NEWS_API_KEY, cfg.THENEWS_API_KEY,
-		cfg.WEATHERAPI_API_KEY, cfg.XAI_API_KEY, cfg.O365_CLIENT_SECRET,
-		cfg.OPENAQ_API_KEY, cfg.OPENSKY_API_CREDENTIALS, cfg.OPENSKY_API_CLIENT_SECRET,
-		cfg.SOCRATA_API_KEY, cfg.HEALTHDATA_API_KEY, cfg.USGS_WATERDATA_API_KEY,
-		cfg.FIRMS_MAP_KEY, cfg.PURPLEAIR_API_KEY, cfg.SKY_MAP_TOKEN )
+	from . import config as cfg
+
+	if not isinstance( text, str ):
+		raise TypeError( 'Argument "text" must be a string!' )
+	if not isinstance( recognize_fields, bool ):
+		raise TypeError( 'Argument "recognize_fields" must be a Boolean!' )
+	secrets = (cfg.OPENAI_API_KEY, cfg.GOOGLE_API_KEY, cfg.GEMINI_API_KEY,
+		cfg.ANTHROPIC_API_KEY, cfg.CLAUDE_API_KEY, cfg.XAI_API_KEY, cfg.MISTRAL_API_KEY)
 	values = { representation for secret in secrets if secret
 		for representation in (secret, quote( secret, safe='' ), quote_plus( secret )) }
 	if values:
@@ -120,9 +132,8 @@ class Error( Exception ):
 
 	Purpose:
 		Captures the original exception, traceback text, optional heading, cause, module name,
-		and method signature used by Fonky exception handlers. The wrapper provides a stable
-		object that can be raised by calling code and written by the Logger without requiring
-		each caller to format traceback details manually.
+		and method signature used by Minions exception handlers. The wrapper provides a stable
+		object that can be raised and written by Logger without duplicating traceback formatting.
 
 	Attributes:
 		exception (Exception): Original exception instance being wrapped.
@@ -130,13 +141,13 @@ class Error( Exception ):
 		cause (str | None): Logical component or class responsible for the failure.
 		method (str | None): Stable method or function signature where the failure occurred.
 		module (str | None): Source module where the failure occurred.
-		type (type): Type of the original exception.
+		type (type[Exception]): Type of the original exception.
 		message (str): Original exception message with recognized credentials redacted.
 		trace (str): Formatted traceback with recognized credentials redacted.
 		info (str): Combined exception type and redacted traceback text.
 		logged (bool): Whether this error has already been persisted successfully.
 	"""
-	
+
 	exception: Exception
 	heading: str | None
 	cause: str | None
@@ -147,23 +158,22 @@ class Error( Exception ):
 	trace: str
 	info: str
 	logged: bool
-	
-	def __init__( self, error: Exception, heading: str | None = None, cause: str | None = None,
-		method: str | None = None, module: str | None = None ) -> None:
+
+	def __init__( self, error: Exception, heading: str | None=None, cause: str | None=None, method: str | None=None, module: str | None=None ) -> None:
 		"""Initialize the error wrapper.
 
 		Purpose:
-			Initializes the wrapper with the original exception and optional diagnostic metadata.
-			The constructor captures traceback information immediately so downstream logging can
-			persist the same failure context even after control has moved out of the original
-			exception handler.
+			Captures the original exception and traceback with optional diagnostic metadata.
 
 		Args:
 			error (Exception): Original exception instance being wrapped.
-			heading (str): Optional display heading associated with the error.
-			cause (str): Logical component or class responsible for the failure.
-			method (str): Stable method or function signature where the failure occurred.
-			module (str): Source module where the failure occurred.
+			heading (str | None): Optional display heading; defaults to None.
+			cause (str | None): Optional responsible component; defaults to None.
+			method (str | None): Optional method signature; defaults to None.
+			module (str | None): Optional source module; defaults to None.
+
+		Returns:
+			None: Initializes diagnostic state.
 		"""
 		super( ).__init__( )
 		self.exception = error
@@ -176,42 +186,37 @@ class Error( Exception ):
 		self.trace = redact_credentials( ''.join( traceback.format_exception( error ) ) )
 		self.info = str( self.type ) + ': \r\n \r\n' + self.trace
 		self.logged = False
-	
+
 	def __str__( self ) -> str:
 		"""Return the captured diagnostic text.
 
 		Purpose:
-			Returns the formatted exception information captured when the wrapper was created.
-			This representation supports direct display, logging, and debugging without requiring
-			callers to inspect individual metadata fields.
+			Provides formatted exception information for display, logging, and debugging.
 
 		Returns:
-			Captured exception information when available.
+			str: Captured exception information.
 		"""
 		return self.info
-	
+
 	def __dir__( self ) -> List[ str ]:
 		"""Return the public diagnostic member names.
 
 		Purpose:
-			Provides a stable member list for inspectors, debuggers, user-interface tooling, and
-			interactive sessions that need to display the important diagnostic fields carried by
-			the wrapper.
+			Provides a stable member list for inspectors, debuggers, and interactive sessions.
 
 		Returns:
-			Ordered diagnostic member names exposed by the wrapper.
+			List[str]: Ordered diagnostic member names exposed by the wrapper.
 		"""
 		return [ 'exception', 'heading', 'cause', 'method', 'module', 'type', 'message',
 			'trace', 'info', 'logged' ]
+
 
 class Logger( ):
 	"""Persist wrapped exception details to the configured SQLite logging database.
 
 	Purpose:
-		Provides a small application logger that writes Error metadata to the SQLite database
-		identified by ``config.LOG_PATH`` and the table identified by ``config.LOG_FILE``. The
-		class creates the logging directory and table as needed, then records exception cause,
-		module, method, message, diagnostic information, traceback text, and creation time.
+		Writes Error metadata to config.LOG_PATH and config.LOG_FILE. Creates the logging
+		directory and table as needed, then records the exception diagnostics and creation time.
 
 	Attributes:
 		path (Path): Filesystem path to the SQLite logging database.
@@ -219,7 +224,7 @@ class Logger( ):
 		query (str | None): SQL statement prepared for the active logging operation.
 		values (tuple[Any, ...] | None): Values prepared for the active logging operation.
 	"""
-	
+
 	path: Path
 	table: str
 	query: str | None
@@ -229,34 +234,39 @@ class Logger( ):
 		"""Initialize the logger.
 
 		Purpose:
-			Initializes the logger from the central Fonky configuration and prepares local state
-			used by later write operations. The constructor does not open a persistent database
-			connection; connections are created only for bounded setup and write operations.
+			Initializes logger state from Minions configuration without opening a persistent
+			database connection.
+
+		Returns:
+			None: Initializes the logging configuration and statement state.
 		"""
+		from . import config as cfg
+
 		self.path = Path( cfg.LOG_PATH ).resolve( )
 		self.table = cfg.LOG_FILE or 'Exceptions'
 		self.query = None
 		self.values = None
-	
+
 	def __dir__( self ) -> List[ str ]:
 		"""Return the public logger member names.
 
 		Purpose:
-			Provides a stable member list for inspection and debugging of logger configuration,
-			including the configured path, table name, and write helper methods.
+			Provides a stable member list for inspection and debugging.
 
 		Returns:
-			Ordered logger member names.
+			List[str]: Ordered logger member names.
 		"""
 		return [ 'path', 'table', 'query', 'values', 'create_table', 'write' ]
-	
+
 	def create_table( self ) -> None:
 		"""Create the exception table when it does not already exist.
 
 		Purpose:
-			Ensures the logging directory and SQLite exception table exist before an exception
-			record is written. The schema stores stable diagnostic fields used by Fonky modules
-			and avoids raising setup failures back into application exception handlers.
+			Ensures the logging directory and SQLite exception table exist. Suppresses logging
+			setup failures to avoid masking the original application exception.
+
+		Returns:
+			None: Attempts to initialize the logging table.
 		"""
 		try:
 			self.path.parent.mkdir( parents=True, exist_ok=True )
@@ -277,20 +287,23 @@ class Logger( ):
 				connection.commit( )
 		except Exception:
 			return None
-	
+
 	def write( self, error: Error ) -> None:
 		"""Write an error record to the logging database.
 
 		Purpose:
-			Persists a wrapped Error object to the configured SQLite database using the standard
-			Fonky exception schema. Logging is intentionally failure-safe: a database or filesystem
-			failure during logging is suppressed so it does not mask the original application error.
-			An Error instance is persisted at most once after a successful write.
+			Persists Error metadata using the established SQLite schema. Logging failures are
+			suppressed to avoid masking the original exception. A successfully logged Error
+			is not written again.
 
 		Args:
-			error (Error): Wrapped exception object containing diagnostic metadata to persist.
+			error (Error): Wrapped exception object containing diagnostic metadata.
+
+		Returns:
+			None: Attempts to persist the error record.
 		"""
 		try:
+			throw_if( 'error', error )
 			if error.logged:
 				return None
 			self.create_table( )
