@@ -1,5 +1,5 @@
-'''
-    ******************************************************************************************
+"""
+******************************************************************************************
       Assembly:                minions
       Filename:                mistral.py
       Author:                  Terry D. Eppler
@@ -7,481 +7,696 @@
 
       Last Modified By:        Terry D. Eppler
       Last Modified On:        09-06-2026
-    ******************************************************************************************
-    <copyright file="mistral.py" company="Terry D. Eppler">
-
-         mistral.py
-         Copyright © 2026 Terry D. Eppler
-
-     Permission is hereby granted, free of charge, to any person obtaining a copy
-     of this software and associated documentation files (the “Software”),
-     to deal in the Software without restriction,
-     including without limitation the rights to use, copy, modify, merge, publish,
-     distribute, sublicense, and/or sell copies of the Software,
-     and to permit persons to whom the Software is furnished to do so,
-     subject to the following conditions:
-
-     The above copyright notice and this permission notice shall be included in all
-     copies or substantial portions of the Software.
-
-     THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
-     INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-     PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
-     HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
-     CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE
-     OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-     You can contact me at: terryeppler@gmail.com or eppler.terry@epa.gov
-
-    </copyright>
-    <summary>
-        Mistral AI Minion implementations.
-    </summary>
-    ******************************************************************************************
-'''
+******************************************************************************************
+	<copyright file="mistral.py" company="Terry D. Eppler">
+	
+	     mistral.py
+	     Copyright © 2026 Terry D. Eppler
+	
+	 Permission is hereby granted, free of charge, to any person obtaining a copy
+	 of this software and associated documentation files (the “Software”), to deal
+	 in the Software without restriction, including without limitation the rights
+	 to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+	 of the Software, and to permit persons to whom the Software is furnished to do so,
+	 subject to the following conditions:
+	
+	 The above copyright notice and this permission notice shall be included in all
+	 copies or substantial portions of the Software.
+	
+	 THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+	 INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+	 PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+	 HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+	 CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE
+	 OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+	
+	 You can contact me at: terryeppler@gmail.com or eppler.terry@epa.gov
+	
+	</copyright>
+	<summary>
+	    Mistral AI Minion implementations.
+	</summary>
+******************************************************************************************
+"""
 from __future__ import annotations
-
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from inspect import isawaitable, iscoroutinefunction
 from typing import TypedDict, cast
 import asyncio
 import json
-import os
-
+import sys
 from mistralai.client import Mistral
-from mistralai.client.models import (
-    Agent,
-    AssistantMessage,
-    ChatCompletionResponse,
-    CompletionChunk,
-    CompletionEvent,
-    CodeInterpreterTool,
-    CreateAgentRequestTool,
-    CreateAgentRequestToolTypedDict,
-    DocumentLibraryTool,
-    ImageGenerationTool,
-    ToolCall,
-    ToolMessage,
-    UserMessage,
-    WebSearchTool,
-)
+from mistralai.client.models import (Agent, AssistantMessage, ChatCompletionResponse, CompletionChunk,
+	CompletionEvent, CodeInterpreterTool, CreateAgentRequestTool, CreateAgentRequestToolTypedDict,
+	CustomConnector, DocumentLibraryTool, FunctionTool, ImageGenerationTool, ToolCall, ToolMessage,
+	UserMessage, WebSearchTool, WebSearchPremiumTool, )
 from mistralai.extra.observability.streaming import accumulate_chunks_to_response_dict
-
-from . import throw_if
-
+import config as cfg
+from boogr import Error, Logger, throw_if
+from .results import serialize_value
 
 MistralTool = CreateAgentRequestTool | CreateAgentRequestToolTypedDict
 ToolFunction = Callable[ ..., object | Awaitable[ object ] ]
 MistralMessage = UserMessage | AssistantMessage | ToolMessage
 
-def throw_if( name: str, value: object ) -> None:
-	"""Validate a required fetcher argument.
+class AggregatedChoice( TypedDict ):
+	"""Relevant choice data from the stream accumulator.
 
 	Purpose:
-	    Validates that a required fetcher argument is present and non-empty before provider,
-	    filesystem, or parsing work begins.
+		Describes the aggregated assistant message used to continue a tool turn.
 
-	Args:
-	    name (str): Argument name included in the validation error message.
-	    value (object): Required value checked for ``None``, blank text, or an empty container. Numeric zero and False are valid.
-
-	Returns:
-	    None: Validation succeeds silently; invalid values raise ``ValueError``.
-
-	Raises:
-	    ValueError: Raised when the method cannot satisfy its documented value requirement.
+	Attributes:
+		message (dict[str, object]): Accumulated assistant message fields.
 	"""
-	if value is None:
-		raise ValueError( f'Argument "{name}" cannot be empty!' )
-	if isinstance( value, str ) and (not value.strip( )):
-		raise ValueError( f'Argument "{name}" cannot be empty!' )
-	if isinstance( value, (list, tuple, dict, set) ) and len( value ) == 0:
-		raise ValueError( f'Argument "{name}" cannot be empty!' )
-	
-class AggregatedChoice( TypedDict ):
-    '''Relevant choice data returned by the Mistral stream accumulator.'''
-
-    message: dict[ str, object ]
-
+	message: dict[ str, object ]
 
 class AggregatedResponse( TypedDict ):
-    '''Relevant response data returned by the Mistral stream accumulator.'''
+	"""Relevant response data from the stream accumulator.
 
-    choices: list[ AggregatedChoice ]
+	Purpose:
+		Describes completion choices produced by the native accumulator.
 
+	Attributes:
+		choices (list[AggregatedChoice]): Accumulated choices.
+	"""
+	choices: list[ AggregatedChoice ]
 
 class Minion:
-    """Mistral workflow agent with complete local tool execution."""
+	"""Mistral workflow agent with client-managed local tool execution.
 
-    minion_name: str = 'Mistral Minion'
+	Purpose:
+		Orchestrates provider-native model turns and dispatches registered Fonky or
+		other local functions while preserving native responses and hosted tools.
 
-    def __init__( self, model: str, instructions: str,
-            tools: Sequence[ MistralTool ] | None=None,
-            functions: Sequence[ ToolFunction ] | None=None, max_turns: int=10,
-            api_key: str | None=None, name: str | None=None ) -> None:
-        """Initialize a Mistral Minion and its remote agent resource.
+	Attributes:
+		minion_name (str): Default specialization name.
+		name (str): Configured agent name.
+		model (str): Provider model identifier.
+		instructions (str): System instructions.
+		tools (list[MistralTool]): Native tool declarations.
+		functions (dict[str, ToolFunction]): Registered local callables by name.
+		max_turns (int): Maximum model turns per execution.
+		api_key (str): Centralized provider credential.
+		prompt (str): Most recently accepted user prompt.
+		client (Mistral): Native client.
+		provider (Agent): Remote agent resource.
+		tool (MistralTool | None): Most recently inspected tool declaration.
+		tool_calls (Sequence[ToolCall]): Most recent local tool requests.
+		result (ChatCompletionResponse | AssistantMessage | None): Latest native result.
+	"""
+	minion_name: str = 'Mistral Minion'
+	name: str
+	model: str
+	instructions: str
+	tools: list[ MistralTool ]
+	functions: dict[ str, ToolFunction ]
+	max_turns: int
+	api_key: str
+	prompt: str
+	client: Mistral
+	provider: Agent
+	tool: MistralTool | None
+	tool_calls: Sequence[ ToolCall ]
+	result: ChatCompletionResponse | AssistantMessage | None
 
-        Args:
-            model (str): Mistral model identifier.
-            instructions (str): System instructions for the agent.
-            tools (Sequence[MistralTool] | None): Optional Mistral tool schemas.
-            functions (Sequence[ToolFunction] | None): Optional matching local callables.
-            max_turns (int): Maximum model turns per execution.
-            api_key (str | None): Optional Mistral API key override.
-            name (str | None): Optional name overriding the implementation default.
+	def __init__( self, model: str, instructions: str, tools: Sequence[ MistralTool ] | None=None,
+		functions: Sequence[ ToolFunction ] | None=None, max_turns: int=10, name: str | None=None ) -> None:
+		"""Initialize a Mistral Minion.
 
-        Returns:
-            None: Configuration, client, and remote agent are stored.
-        """
-        throw_if( 'model', model )
-        throw_if( 'instructions', instructions )
-        if max_turns < 1:
-            raise ValueError( 'Argument "max_turns" must be at least 1!' )
-        self.name = name or self.minion_name
-        throw_if( 'name', self.name )
-        self.model = model
-        self.instructions = instructions
-        self.tools = list( tools or [ ] )
-        function_list = list( functions or [ ] )
-        self.functions = { function.__name__: function for function in function_list }
-        if len( self.functions ) != len( function_list ):
-            raise ValueError( 'Argument "functions" must contain unique names!' )
-        self.validate_tools( )
-        self.max_turns = max_turns
-        self.api_key = api_key or os.getenv( 'MISTRAL_API_KEY' )
-        throw_if( 'api_key', self.api_key )
-        self.client = Mistral( api_key=self.api_key )
-        self.provider = self.create( )
-        self.result: ChatCompletionResponse | AssistantMessage | None = None
+		Purpose:
+			Stores configuration, registers native schemas and matching local functions,
+			and initializes the provider client and remote agent.
 
+		Args:
+			model (str): Nonblank provider model identifier.
+			instructions (str): Nonblank system instructions.
+			tools (Sequence[MistralTool] | None): Optional native tool declarations.
+			functions (Sequence[ToolFunction] | None): Optional matching local callables.
+			max_turns (int): Positive model-turn limit; defaults to 10.
+			name (str | None): Optional nonblank display name.
 
-    def get_tool_name( self, tool: MistralTool ) -> str | None:
-        """Read a local Mistral function-tool name when present.
+		Returns:
+			None: Initializes the provider workflow agent.
 
-        Args:
-            tool (MistralTool): Native model or typed dictionary schema.
+		Raises:
+			ValueError: If required configuration, tool correspondence or limits are invalid.
+			TypeError: If tool or callable collections are invalid.
+		"""
+		self.name = self.minion_name if name is None else name
+		self.model = model
+		self.instructions = instructions
+		self.tools = list( tools ) if tools is not None else [ ]
+		function_list = list( functions ) if functions is not None else [ ]
+		if not all( callable( function ) for function in function_list ):
+			raise TypeError( 'Argument "functions" must contain callables!' )
+		self.functions = { function.__name__: function for function in function_list }
+		if len( self.functions ) != len( function_list ):
+			raise ValueError( 'Argument "functions" must contain unique names!' )
+		self.max_turns = max_turns
+		self.api_key = cfg.MISTRAL_API_KEY
+		self.prompt = ''
+		self.result = None
+		self.tool = None
+		self.tool_calls = [ ]
+		self.validate_tools( )
+		self.client = Mistral( api_key=self.api_key )
+		self.provider = self.create( )
 
-        Returns:
-            str | None: Declared function name, or None for provider-hosted tools.
-        """
-        if isinstance( tool, dict ):
-            if tool.get( 'type' ) != 'function':
-                return None
-            function = tool.get( 'function' )
-            if not isinstance( function, dict ):
-                raise TypeError( 'Mistral function tool requires a function object!' )
-            name = function.get( 'name' )
-        else:
-            function = getattr( tool, 'function', None )
-            if function is None:
-                return None
-            name = function.name
-        throw_if( 'tool.function.name', name )
-        return str( name )
+	def get_tool_name( self, tool: MistralTool ) -> str | None:
+		"""Read a local function-tool name.
 
+		Purpose:
+			Distinguishes typed local declarations from native hosted tools without reflection.
 
-    def validate_tools( self ) -> None:
-        """Validate exact schema-to-callable pairing when tools are supplied.
+		Args:
+			tool (MistralTool): Native model or dictionary schema.
 
-        Returns:
-            None: Valid pairs are retained on the Minion.
-        """
-        names = [ name for tool in self.tools
-            if ( name := self.get_tool_name( tool ) ) is not None ]
-        if len( names ) != len( set( names ) ):
-            raise ValueError( 'Argument "tools" must contain unique function names!' )
-        missing = sorted( set( names ).difference( self.functions ) )
-        extra = sorted( set( self.functions ).difference( names ) )
-        if missing or extra:
-            raise ValueError(
-                f'Mistral tools and functions must match exactly; missing={missing}, extra={extra}!'
-            )
+		Returns:
+			str | None: Local function name, or None for a hosted declaration.
 
+		Raises:
+			Error: If validation or execution fails.
+		"""
+		try:
+			throw_if( 'tool', tool )
+			self.tool = tool
+			if isinstance( self.tool, dict ):
+				if self.tool.get( 'type' ) != 'function':
+					return None
+				function = self.tool.get( 'function' )
+				if not isinstance( function, dict ):
+					raise TypeError( 'Mistral function tool requires a function object!' )
+				name = function.get( 'name' )
+			elif isinstance( self.tool, FunctionTool ):
+				name = self.tool.function.name
+			elif isinstance( self.tool, (CodeInterpreterTool, CustomConnector, DocumentLibraryTool,
+				ImageGenerationTool, WebSearchTool, WebSearchPremiumTool) ):
+				return None
+			else:
+				raise TypeError( 'Argument "tool" must be a native Mistral tool!' )
+			if not isinstance( name, str ):
+				raise TypeError( 'Mistral function name must be a string!' )
+			return name
+		except Exception as e:
+			exception = Error( e )
+			exception.module = 'mistral'
+			exception.cause = 'Minion'
+			exception.method = 'get_tool_name( self, tool: MistralTool ) -> str | None'
+			Logger( ).write( exception )
+			raise exception
 
-    def create( self ) -> Agent:
-        """Create the provider-native remote Mistral agent.
+	def validate_tools( self ) -> None:
+		"""Validate exact schema-to-callable pairing.
 
-        Returns:
-            Agent: Mistral agent resource used for executions.
-        """
-        return self.client.beta.agents.create(
-            name=self.name,
-            model=self.model,
-            instructions=self.instructions,
-            tools=self.tools or None,
-        )
+		Purpose:
+			Retains native hosted tools and enforces matching local callable names.
 
+		Returns:
+			None: Validates registered declarations.
+		"""
+		names = [ name for tool in self.tools if ( name := self.get_tool_name( tool ) ) is not None ]
+		if len( names ) != len( set( names ) ):
+			raise ValueError( 'Argument "tools" must contain unique function names!' )
+		missing = sorted( set( names ).difference( self.functions ) )
+		extra = sorted( set( self.functions ).difference( names ) )
+		if missing or extra:
+			raise ValueError( f'Mistral tools and functions must match exactly; missing={missing}, extra={extra}!' )
 
-    def run( self, prompt: str ) -> ChatCompletionResponse:
-        """Execute the complete Mistral workflow synchronously.
+	def create( self ) -> Agent:
+		"""Create the remote Mistral agent.
 
-        Args:
-            prompt (str): User input for the workflow.
+		Purpose:
+			Creates the native remote resource using configured members.
 
-        Returns:
-            ChatCompletionResponse: Final provider-native completion.
-        """
-        throw_if( 'prompt', prompt )
-        messages: list[ MistralMessage ] = [ UserMessage( content=prompt ) ]
-        for _ in range( self.max_turns ):
-            result = self.client.agents.complete(
-                agent_id=self.provider.id, messages=messages
-            )
-            self.result = result
-            message = result.choices[ 0 ].message
-            tool_calls = message.tool_calls or [ ]
-            if not tool_calls:
-                return result
-            messages.append( message )
-            messages.extend( self.execute_tools( tool_calls ) )
-        raise RuntimeError( f'Mistral workflow exceeded {self.max_turns} model turns!' )
+		Returns:
+			Agent: Native remote agent resource.
 
+		Raises:
+			Error: If validation or execution fails.
+		"""
+		try:
+			return self.client.beta.agents.create( name=self.name, model=self.model, instructions=self.instructions, tools=self.tools or None )
+		except Error:
+			raise
+		except Exception as e:
+			if 'fonky.boogr' in sys.modules and isinstance( e, sys.modules[ 'fonky.boogr' ].Error ):
+				raise
+			exception = Error( e )
+			exception.module = 'mistral'
+			exception.cause = 'Minion'
+			exception.method = 'create( self ) -> Agent'
+			Logger( ).write( exception )
+			raise exception
 
-    async def run_async( self, prompt: str ) -> ChatCompletionResponse:
-        """Execute the complete Mistral workflow asynchronously.
+	def run( self, prompt: str ) -> ChatCompletionResponse:
+		"""Execute the Mistral workflow.
 
-        Args:
-            prompt (str): User input for the workflow.
+		Purpose:
+			Continues native model turns until local tools finish or the turn limit is reached.
 
-        Returns:
-            ChatCompletionResponse: Final provider-native completion.
-        """
-        throw_if( 'prompt', prompt )
-        messages: list[ MistralMessage ] = [ UserMessage( content=prompt ) ]
-        for _ in range( self.max_turns ):
-            result = await self.client.agents.complete_async(
-                agent_id=self.provider.id, messages=messages
-            )
-            self.result = result
-            message = result.choices[ 0 ].message
-            tool_calls = message.tool_calls or [ ]
-            if not tool_calls:
-                return result
-            messages.append( message )
-            messages.extend( await self.execute_tools_async( tool_calls ) )
-        raise RuntimeError( f'Mistral workflow exceeded {self.max_turns} model turns!' )
+		Args:
+			prompt (str): Nonblank user input.
 
+		Returns:
+			ChatCompletionResponse: Final native completion.
 
-    def stream( self, prompt: str ) -> Iterator[ CompletionEvent ]:
-        """Start a streamed workflow that continues across local tool calls.
+		Raises:
+			Error: If validation or execution fails.
+		"""
+		try:
+			throw_if( 'prompt', prompt )
+			self.prompt = prompt
+			self.result = None
+			messages: list[ MistralMessage ] = [ UserMessage( content=self.prompt ) ]
+			for _ in range( self.max_turns ):
+				result = self.client.agents.complete( agent_id=self.provider.id, messages=messages )
+				self.result = result
+				message = result.choices[ 0 ].message
+				tool_calls = message.tool_calls or [ ]
+				if not tool_calls:
+					return result
+				messages.append( message )
+				messages.extend( self.execute_tools( tool_calls ) )
+			raise RuntimeError( f'Mistral workflow exceeded {self.max_turns} model turns!' )
+		except Exception as e:
+			exception = Error( e )
+			exception.module = 'mistral'
+			exception.cause = 'Minion'
+			exception.method = 'run( self, prompt: str ) -> ChatCompletionResponse'
+			Logger( ).write( exception )
+			raise exception
 
-        Args:
-            prompt (str): User input for the workflow.
+	async def run_async( self, prompt: str ) -> ChatCompletionResponse:
+		"""Execute the Mistral workflow.
 
-        Returns:
-            Iterator[CompletionEvent]: Provider events from every model turn.
-        """
-        throw_if( 'prompt', prompt )
-        return self.stream_events( prompt )
+		Purpose:
+			Continues native model turns until local tools finish or the turn limit is reached.
 
+		Args:
+			prompt (str): Nonblank user input.
 
-    def stream_events( self, prompt: str ) -> Iterator[ CompletionEvent ]:
-        """Execute and stream the complete Mistral tool loop.
+		Returns:
+			ChatCompletionResponse: Final native completion.
 
-        Args:
-            prompt (str): Validated user input.
+		Raises:
+			Error: If validation or execution fails.
+		"""
+		try:
+			throw_if( 'prompt', prompt )
+			self.prompt = prompt
+			self.result = None
+			messages: list[ MistralMessage ] = [ UserMessage( content=self.prompt ) ]
+			for _ in range( self.max_turns ):
+				result = await self.client.agents.complete_async( agent_id=self.provider.id,
+					messages=messages )
+				self.result = result
+				message = result.choices[ 0 ].message
+				tool_calls = message.tool_calls or [ ]
+				if not tool_calls:
+					return result
+				messages.append( message )
+				messages.extend( await self.execute_tools_async( tool_calls ) )
+			raise RuntimeError( f'Mistral workflow exceeded {self.max_turns} model turns!' )
+		except Exception as e:
+			exception = Error( e )
+			exception.module = 'mistral'
+			exception.cause = 'Minion'
+			exception.method = 'run_async( self, prompt: str ) -> ChatCompletionResponse'
+			Logger( ).write( exception )
+			raise exception
 
-        Yields:
-            CompletionEvent: Native event from the active Mistral stream.
-        """
-        messages: list[ MistralMessage ] = [ UserMessage( content=prompt ) ]
-        for _ in range( self.max_turns ):
-            chunks: list[ CompletionChunk ] = [ ]
-            for event in self.client.agents.stream(
-                    agent_id=self.provider.id, messages=messages ):
-                chunks.append( event.data )
-                yield event
-            if not chunks:
-                raise RuntimeError( 'Mistral streaming returned no completion chunks!' )
-            aggregate = cast(
-                AggregatedResponse, accumulate_chunks_to_response_dict( chunks )
-            )
-            message = AssistantMessage.model_validate(
-                aggregate[ 'choices' ][ 0 ][ 'message' ]
-            )
-            self.result = message
-            tool_calls = message.tool_calls or [ ]
-            if not tool_calls:
-                return
-            messages.append( message )
-            messages.extend( self.execute_tools( tool_calls ) )
-        raise RuntimeError( f'Mistral workflow exceeded {self.max_turns} model turns!' )
+	def stream( self, prompt: str ) -> Iterator[ CompletionEvent ]:
+		"""Start a streamed Mistral workflow.
 
+		Purpose:
+			Delegates validation and the complete streaming lifecycle to stream_events.
 
-    def execute_tools( self, tool_calls: Sequence[ ToolCall ] ) -> list[ ToolMessage ]:
-        """Execute synchronous Mistral tool calls.
+		Args:
+			prompt (str): Nonblank user input.
 
-        Args:
-            tool_calls (Sequence[ToolCall]): Provider-requested function calls.
+		Returns:
+			Iterator[CompletionEvent]: Native streamed events.
+		"""
+		return self.stream_events( prompt )
 
-        Returns:
-            list[ToolMessage]: Correlated tool-result messages.
-        """
-        messages: list[ ToolMessage ] = [ ]
-        for tool_call in tool_calls:
-            function = self.functions.get( tool_call.function.name )
-            if function is None:
-                raise ValueError(
-                    f'Mistral requested an unregistered tool: "{tool_call.function.name}"!'
-                )
-            arguments = self.parse_arguments( tool_call.function.arguments )
-            output = function( **arguments )
-            if isawaitable( output ):
-                raise TypeError( f'Tool "{tool_call.function.name}" requires async execution!' )
-            messages.append( ToolMessage(
-                name=tool_call.function.name,
-                content=self.serialize_result( output ),
-                tool_call_id=tool_call.id,
-            ) )
-        return messages
+	def stream_events( self, prompt: str ) -> Iterator[ CompletionEvent ]:
+		"""Execute the Mistral workflow.
 
+		Purpose:
+			Continues native model turns until local tools finish or the turn limit is reached.
 
-    async def execute_tools_async( self,
-            tool_calls: Sequence[ ToolCall ] ) -> list[ ToolMessage ]:
-        """Execute asynchronous Mistral tool calls.
+		Args:
+			prompt (str): Nonblank user input.
 
-        Args:
-            tool_calls (Sequence[ToolCall]): Provider-requested function calls.
+		Yields:
+			CompletionEvent: Native streamed event.
 
-        Returns:
-            list[ToolMessage]: Correlated tool-result messages.
-        """
-        messages: list[ ToolMessage ] = [ ]
-        for tool_call in tool_calls:
-            function = self.functions.get( tool_call.function.name )
-            if function is None:
-                raise ValueError(
-                    f'Mistral requested an unregistered tool: "{tool_call.function.name}"!'
-                )
-            arguments = self.parse_arguments( tool_call.function.arguments )
-            if iscoroutinefunction( function ):
-                output = await function( **arguments )
-            else:
-                output = await asyncio.to_thread( function, **arguments )
-                if isawaitable( output ):
-                    output = await output
-            messages.append( ToolMessage(
-                name=tool_call.function.name,
-                content=self.serialize_result( output ),
-                tool_call_id=tool_call.id,
-            ) )
-        return messages
+		Raises:
+			Error: If validation or execution fails.
+		"""
+		try:
+			throw_if( 'prompt', prompt )
+			self.prompt = prompt
+			self.result = None
+			messages: list[ MistralMessage ] = [ UserMessage( content=self.prompt ) ]
+			for _ in range( self.max_turns ):
+				chunks: list[ CompletionChunk ] = [ ]
+				for event in self.client.agents.stream( agent_id=self.provider.id, messages=messages ):
+					chunks.append( event.data )
+					yield event
+				if not chunks:
+					raise RuntimeError( 'Mistral streaming returned no completion chunks!' )
+				aggregate = cast( AggregatedResponse, accumulate_chunks_to_response_dict( chunks ) )
+				message = AssistantMessage.model_validate( aggregate[ 'choices' ][ 0 ][ 'message' ] )
+				self.result = message
+				tool_calls = message.tool_calls or [ ]
+				if not tool_calls:
+					return
+				messages.append( message )
+				messages.extend( self.execute_tools( tool_calls ) )
+			raise RuntimeError( f'Mistral workflow exceeded {self.max_turns} model turns!' )
+		except Exception as e:
+			exception = Error( e )
+			exception.module = 'mistral'
+			exception.cause = 'Minion'
+			exception.method = 'stream_events( self, prompt: str ) -> Iterator[ CompletionEvent ]'
+			Logger( ).write( exception )
+			raise exception
 
+	def execute_tools( self, tool_calls: Sequence[ ToolCall ] ) -> list[ ToolMessage ]:
+		"""Execute local Mistral tool calls.
 
-    @staticmethod
-    def parse_arguments( arguments: str | dict[ str, object ] ) -> dict[ str, object ]:
-        """Parse and validate model-supplied tool arguments.
+		Purpose:
+			Dispatches registered local functions and returns correlated tool-result messages.
 
-        Args:
-            arguments (str | dict[str, object]): JSON or decoded keyword arguments.
+		Args:
+			tool_calls (Sequence[ToolCall]): Nonempty provider-requested calls.
 
-        Returns:
-            dict[str, object]: Validated keyword arguments.
-        """
-        values = json.loads( arguments ) if isinstance( arguments, str ) else arguments
-        if not isinstance( values, dict ):
-            raise TypeError( 'Tool arguments must be a JSON object!' )
-        return values
+		Returns:
+			list[ToolMessage]: Native correlated results.
 
+		Raises:
+			Error: If validation or execution fails.
+		"""
+		try:
+			throw_if( 'tool_calls', tool_calls )
+			self.tool_calls = tool_calls
+			calls = self.tool_calls
+			messages: list[ ToolMessage ] = [ ]
+			for tool_call in calls:
+				function = self.functions.get( tool_call.function.name )
+				if function is None:
+					raise ValueError( f'Mistral requested an unregistered tool: "{tool_call.function.name}"!' )
+				arguments = self.parse_arguments( tool_call.function.arguments )
+				if iscoroutinefunction( function ):
+					raise TypeError( f'Tool "{tool_call.function.name}" requires async execution!' )
+				output = function( **arguments )
+				if isawaitable( output ):
+					if asyncio.iscoroutine( output ):
+						output.close( )
+					raise TypeError( f'Tool "{tool_call.function.name}" requires async '
+					                 f'execution!' )
+				messages.append( ToolMessage( name=tool_call.function.name,
+					content=self.serialize_result( output ), tool_call_id=tool_call.id ) )
+			return messages
+		except Exception as e:
+			exception = Error( e )
+			exception.module = 'mistral'
+			exception.cause = 'Minion'
+			exception.method = 'execute_tools( self, *args) -> list[ ToolMessage ]'
+			Logger( ).write( exception )
+			raise exception
 
-    @staticmethod
-    def serialize_result( result: object ) -> str:
-        """Serialize a local tool result.
+	async def execute_tools_async( self, tool_calls: Sequence[ ToolCall ] ) -> list[ ToolMessage ]:
+		"""Execute local Mistral tool calls.
 
-        Args:
-            result (object): Value returned by a tool.
+		Purpose:
+			Dispatches registered local functions and returns correlated tool-result messages.
 
-        Returns:
-            str: Provider-compatible result content.
-        """
-        return result if isinstance( result, str ) else json.dumps( result, default=str )
+		Args:
+			tool_calls (Sequence[ToolCall]): Nonempty provider-requested calls.
 
+		Returns:
+			list[ToolMessage]: Native correlated results.
+
+		Raises:
+			Error: If validation or execution fails.
+		"""
+		try:
+			throw_if( 'tool_calls', tool_calls )
+			self.tool_calls = tool_calls
+			calls = self.tool_calls
+			messages: list[ ToolMessage ] = [ ]
+			for tool_call in calls:
+				function = self.functions.get( tool_call.function.name )
+				if function is None:
+					raise ValueError( f'Mistral requested an unregistered tool: "{tool_call.function.name}"!' )
+				arguments = self.parse_arguments( tool_call.function.arguments )
+				if iscoroutinefunction( function ):
+					output = await function( **arguments )
+				else:
+					output = await asyncio.to_thread( function, **arguments )
+					if isawaitable( output ):
+						output = await output
+				messages.append( ToolMessage( name=tool_call.function.name,
+					content=self.serialize_result( output ), tool_call_id=tool_call.id ) )
+			return messages
+		except Exception as e:
+			exception = Error( e )
+			exception.module = 'mistral'
+			exception.cause = 'Minion'
+			exception.method = 'execute_tools_async( self, **args ) -> list[ ToolMessage ]'
+			Logger( ).write( exception )
+			raise exception
+
+	@staticmethod
+	def parse_arguments( arguments: str | dict[ str, object ] ) -> dict[ str, object ]:
+		"""Parse model-supplied arguments.
+
+		Purpose:
+			Decodes external JSON without rejecting a valid empty keyword object.
+
+		Args:
+			arguments (str | dict[str, object]): JSON text or decoded object.
+
+		Returns:
+			dict[str, object]: Decoded keyword arguments.
+
+		Raises:
+			Error: If validation or execution fails.
+		"""
+		try:
+			throw_if( 'arguments', arguments )
+			values = json.loads( arguments )
+			return values
+		except Exception as e:
+			exception = Error( e )
+			exception.module = 'mistral'
+			exception.cause = 'Minion'
+			exception.method = 'parse_arguments( args: str  ) -> dict[ str, object ]'
+			Logger( ).write( exception )
+			raise exception
+
+	@staticmethod
+	def serialize_result( result: object ) -> str:
+		"""Serialize a local tool result.
+
+		Purpose:
+			Preserves text and JSON-compatible structured results at the provider boundary.
+
+		Args:
+			result (object): Tool output, including null and empty values.
+
+		Returns:
+			str: Provider-compatible result content.
+
+		Raises:
+			Error: If validation or execution fails.
+		"""
+		try:
+			throw_if( 'result', result )
+			return json.dumps( serialize_value( result ), ensure_ascii=False, allow_nan=False )
+		except Exception as e:
+			exception = Error( e )
+			exception.module = 'mistral'
+			exception.cause = 'Minion'
+			exception.method = 'serialize_result( result: object ) -> str'
+			Logger( ).write( exception )
+			raise exception
 
 class DataMinion( Minion ):
-    """Mistral Minion specialized for data workflows."""
+	"""Mistral Minion specialized for data workflows.
 
-    minion_name: str = 'Data Minion'
+	Purpose:
+		Provides the Data Minion specialization of the native Mistral workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Data Minion'
 
 class GovernanceMinion( Minion ):
-    """Mistral Minion specialized for governance workflows."""
+	"""Mistral Minion specialized for governance workflows.
 
-    minion_name: str = 'Governance Minion'
+	Purpose:
+		Provides the Governance Minion specialization of the native Mistral workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Governance Minion'
 
 class ResearchMinion( Minion ):
-    """Mistral Minion specialized for research workflows."""
+	"""Mistral Minion specialized for research workflows.
 
-    minion_name: str = 'Research Minion'
+	Purpose:
+		Provides the Research Minion specialization of the native Mistral workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
+
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Research Minion'
 
 class CodingMinion( Minion ):
-    """Mistral Minion specialized for software workflows."""
+	"""Mistral Minion specialized for software workflows.
 
-    minion_name: str = 'Coding Minion'
+	Purpose:
+		Provides the Coding Minion specialization of the native Mistral workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Coding Minion'
 
 class WritingMinion( Minion ):
-    """Mistral Minion specialized for writing workflows."""
+	"""Mistral Minion specialized for writing workflows.
 
-    minion_name: str = 'Writing Minion'
+	Purpose:
+		Provides the Writing Minion specialization of the native Mistral workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Writing Minion'
 
 class PlanningMinion( Minion ):
-    """Mistral Minion specialized for planning workflows."""
+	"""Mistral Minion specialized for planning workflows.
 
-    minion_name: str = 'Planning Minion'
+	Purpose:
+		Provides the Planning Minion specialization of the native Mistral workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Planning Minion'
 
 class ComplianceMinion( Minion ):
-    """Mistral Minion specialized for compliance, legal, and budget workflows."""
+	"""Mistral Minion specialized for compliance, legal, and budget workflows.
 
-    minion_name: str = 'Compliance Minion'
+	Purpose:
+		Provides the Compliance Minion specialization of the native Mistral workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Compliance Minion'
 
 class BusinessMinion( Minion ):
-    """Mistral Minion specialized for business, finance, and marketing workflows."""
+	"""Mistral Minion specialized for business, finance, and marketing workflows.
 
-    minion_name: str = 'Business Minion'
+	Purpose:
+		Provides the Business Minion specialization of the native Mistral workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Business Minion'
 
 class ImageGenerationMinion( Minion ):
-    """Mistral Minion specialized for image-generation workflows."""
+	"""Mistral Minion specialized for image-generation workflows.
 
-    minion_name: str = 'Image Generation Minion'
+	Purpose:
+		Provides the Image Generation Minion specialization of the native Mistral workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Image Generation Minion'
 
 class ImageAnalysisMinion( Minion ):
-    """Mistral Minion specialized for image-analysis workflows."""
+	"""Mistral Minion specialized for image-analysis workflows.
 
-    minion_name: str = 'Image Analysis Minion'
+	Purpose:
+		Provides the Image Analysis Minion specialization of the native Mistral workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Image Analysis Minion'
 
 class ImageEditingMinion( Minion ):
-    """Mistral Minion specialized for image-editing workflows."""
+	"""Mistral Minion specialized for image-editing workflows.
 
-    minion_name: str = 'Image Editing Minion'
+	Purpose:
+		Provides the Image Editing Minion specialization of the native Mistral workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
+
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Image Editing Minion'
 
 
 class TranslationMinion( Minion ):
-    """Mistral Minion specialized for translation workflows."""
+	"""Mistral Minion specialized for translation workflows.
 
-    minion_name: str = 'Translation Minion'
+	Purpose:
+		Provides the Translation Minion specialization of the native Mistral workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
+
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Translation Minion'
 
 
 class TranscriptionMinion( Minion ):
-    """Mistral Minion specialized for transcription workflows."""
+	"""Mistral Minion specialized for transcription workflows.
 
-    minion_name: str = 'Transcription Minion'
+	Purpose:
+		Provides the Transcription Minion specialization of the native Mistral workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
+
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Transcription Minion'
 
 
 class SpeechMinion( Minion ):
-    """Mistral Minion specialized for speech workflows."""
+	"""Mistral Minion specialized for speech workflows.
 
-    minion_name: str = 'Speech Minion'
+	Purpose:
+		Provides the Speech Minion specialization of the native Mistral workflow agent.
+		Inherits execution, configuration and tool orchestration from Minion.
+
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Speech Minion'
 
 __all__: list[ str ] = [ 'BusinessMinion', 'CodeInterpreterTool', 'CodingMinion',
-        'ComplianceMinion', 'DataMinion', 'DocumentLibraryTool', 'GovernanceMinion',
-        'ImageAnalysisMinion', 'ImageEditingMinion', 'ImageGenerationMinion',
-        'ImageGenerationTool', 'Minion', 'MistralTool', 'PlanningMinion', 'ResearchMinion',
-        'SpeechMinion', 'ToolFunction', 'TranscriptionMinion', 'TranslationMinion',
-        'WebSearchTool', 'WritingMinion', ]
+	'ComplianceMinion', 'DataMinion', 'DocumentLibraryTool', 'GovernanceMinion',
+	'ImageAnalysisMinion', 'ImageEditingMinion', 'ImageGenerationMinion', 'ImageGenerationTool',
+	'Minion', 'MistralTool', 'PlanningMinion', 'ResearchMinion', 'SpeechMinion', 'ToolFunction',
+	'TranscriptionMinion', 'TranslationMinion', 'WebSearchTool', 'WritingMinion', ]

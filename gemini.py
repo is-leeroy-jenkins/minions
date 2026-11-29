@@ -1,4 +1,4 @@
-'''
+"""
     ******************************************************************************************
       Assembly:                minions
       Filename:                gemini.py
@@ -14,11 +14,10 @@
          Copyright © 2026 Terry D. Eppler
 
      Permission is hereby granted, free of charge, to any person obtaining a copy
-     of this software and associated documentation files (the “Software”),
-     to deal in the Software without restriction,
-     including without limitation the rights to use, copy, modify, merge, publish,
-     distribute, sublicense, and/or sell copies of the Software,
-     and to permit persons to whom the Software is furnished to do so,
+     of this software and associated documentation files (the “Software”), to deal
+     in the Software without restriction, including without limitation the rights
+     to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+     of the Software, and to permit persons to whom the Software is furnished to do so,
      subject to the following conditions:
 
      The above copyright notice and this permission notice shall be included in all
@@ -38,7 +37,7 @@
         Google Agent Development Kit Minion implementations.
     </summary>
     ******************************************************************************************
-'''
+"""
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable, Sequence
@@ -48,281 +47,480 @@ from google.adk import Agent, Runner
 from google.adk.agents import RunConfig
 from google.adk.agents.run_config import StreamingMode
 from google.adk.events import Event
+from google.adk.models import Gemini
 from google.adk.sessions import InMemorySessionService
 from google.adk.tools import BaseTool, VertexAiSearchTool, google_search, url_context
 from google.adk.tools.base_toolset import BaseToolset
 from google.genai import types
 from pydantic import Field
+from . import config as cfg
+from .boogr import Error, Logger, throw_if
 
 GeminiTool = Callable[ ..., object ] | BaseTool | BaseToolset
 
-def throw_if( name: str, value: object ) -> None:
-	"""Validate a required fetcher argument.
+class Minion( Agent ):
+	"""Provider-native Gemini workflow agent.
 
 	Purpose:
-	    Validates that a required fetcher argument is present and non-empty before provider,
-	    filesystem, or parsing work begins.
+		Configures and executes a Google ADK agent with caller-selected native tools,
+		instructions, and a bounded number of model calls. Each execution creates an
+		isolated in-memory session and delegates tool orchestration to ADK.
 
-	Args:
-	    name (str): Argument name included in the validation error message.
-	    value (object): Required value checked for ``None``, blank text, or an empty container. Numeric zero and False are valid.
-
-	Returns:
-	    None: Validation succeeds silently; invalid values raise ``ValueError``.
-
-	Raises:
-	    ValueError: Raised when the method cannot satisfy its documented value requirement.
+	Attributes:
+		minion_name (str): Default human-readable name of the Minion.
+		name (str): Inherited provider-compatible agent identifier.
+		display_name (str): Human-readable agent name.
+		model (str | Gemini): Inherited native model identifier or configured Gemini model.
+		instruction (str): Inherited system instructions for the workflow.
+		tools (list[GeminiTool]): Inherited native tools selected by the caller.
+		api_key (str): Configured Google or Gemini API key, excluded from model serialization.
+		max_turns (int): Maximum model calls per execution.
+		prompt (str): Most recently accepted workflow prompt.
+		events (list[Event]): Events retained for the current or most recent invocation.
+		result (Event | None): Final-response event or last available event for that invocation.
 	"""
-	if value is None:
-		raise ValueError( f'Argument "{name}" cannot be empty!' )
-	if isinstance( value, str ) and (not value.strip( )):
-		raise ValueError( f'Argument "{name}" cannot be empty!' )
-	if isinstance( value, (list, tuple, dict, set) ) and len( value ) == 0:
-		raise ValueError( f'Argument "{name}" cannot be empty!' )
-	
-class Minion( Agent ):
-    """Provider-native Gemini workflow agent."""
 
-    minion_name: str = 'Gemini Minion'
-    display_name: str
-    max_turns: int = 10
-    prompt: str = ''
-    result: Event | None = None
-    events: list[ Event ] = Field( default_factory=list )
+	minion_name: str = 'Gemini Minion'
+	display_name: str
+	api_key: str = Field( default='', exclude=True, repr=False )
+	max_turns: int = 10
+	prompt: str = ''
+	result: Event | None = None
+	events: list[ Event ] = Field( default_factory=list )
 
+	def __init__( self, model: str, instructions: str, tools: Sequence[ GeminiTool ] | None=None,
+		max_turns: int=10, name: str | None=None ) -> None:
+		"""Initialize a Gemini Minion.
 
-    def __init__( self, model: str, instructions: str,
-            tools: Sequence[ GeminiTool ] | None=None, max_turns: int=10,
-            name: str | None=None ) -> None:
-        """Initialize a Gemini Minion.
+		Purpose:
+			Initializes the native ADK agent and its Pydantic fields without making a model
+			request. Converts the display name to a valid ADK identifier and configures
+			explicit API-key authentication when a key is available; otherwise retains native
+			SDK authentication and model resolution.
 
-        Args:
-            model (str): Gemini model identifier.
-            instructions (str): System instructions for the agent.
-            tools (Sequence[GeminiTool] | None): Optional Google ADK tools.
-            max_turns (int): Maximum model calls per execution.
-            name (str | None): Optional name overriding the implementation default.
+		Args:
+			model (str): Nonblank Gemini model identifier.
+			instructions (str): Nonblank system instructions for the agent.
+			tools (Sequence[GeminiTool] | None): Optional native tools; defaults to no tools.
+			max_turns (int): Maximum model calls per execution; defaults to 10 and must be positive.
+			name (str | None): Optional nonblank name overriding the implementation default.
 
-        Returns:
-            None: Configuration is stored on the provider-native agent.
-        """
-        throw_if( 'model', model )
-        throw_if( 'instructions', instructions )
-        if max_turns < 1:
-            raise ValueError( 'Argument "max_turns" must be at least 1!' )
-        default_name = type( self ).model_fields[ 'minion_name' ].default
-        display_name = name or str( default_name )
-        throw_if( 'name', display_name )
-        provider_name = self.normalize_name( display_name )
-        super( ).__init__( name=provider_name, display_name=display_name, model=model,
-            instruction=instructions, tools=list( tools or [ ] ), max_turns=max_turns, )
+		Returns:
+			None: Initializes the native agent and its execution configuration.
 
+		Raises:
+			ValueError: If a required string, normalized identifier, or model-call limit is invalid.
+			TypeError: If tools is supplied as an invalid sequence.
+		"""
+		default_name = type( self ).model_fields[ 'minion_name' ].default
+		display_name = default_name if name is None else name
+		provider_name = re.sub( r'[^A-Za-z0-9_]+', '_', display_name ).strip( '_' ).lower( )
+		super( ).__init__( name=provider_name, display_name=display_name, model=model,
+			instruction=instructions, tools=list( tools ), max_turns=max_turns, )
+		self.api_key = cfg.GOOGLE_API_KEY or cfg.GEMINI_API_KEY
+		self.model = Gemini( model=self.model, client_kwargs={ 'api_key': self.api_key } )
 
-    @staticmethod
-    def normalize_name( name: str ) -> str:
-        """Create a valid Google ADK agent identifier.
+	@staticmethod
+	def normalize_name( name: str ) -> str:
+		"""Create a valid Google ADK agent identifier.
 
-        Args:
-            name (str): Human-readable agent name.
+		Purpose:
+			Converts a human-readable name to the established lowercase identifier format,
+			replacing unsupported characters and prefixing identifiers beginning with a digit.
 
-        Returns:
-            str: Normalized ADK identifier.
-        """
-        value = re.sub( r'[^A-Za-z0-9_]+', '_', name.strip( ) ).strip( '_' ).lower( )
-        throw_if( 'name', value )
-        return f'agent_{value}' if value[ 0 ].isdigit( ) else value
+		Args:
+			name (str): Nonblank human-readable agent name.
 
+		Returns:
+			str: Normalized ADK identifier.
 
-    def create_runner( self ) -> Runner:
-        """Create an isolated provider runner.
+		Raises:
+			Error: If the name is invalid or cannot produce a usable identifier.
+		"""
+		try:
+			throw_if( 'name', name )
+			value = re.sub( r'[^A-Za-z0-9_]+', '_', name.strip( ) ).strip( '_' ).lower( )
+			return f'agent_{value}' if value[ 0 ].isdigit( ) else value
+		except Exception as e:
+			exception = Error( e )
+			exception.module = 'gemini'
+			exception.cause = 'Minion'
+			exception.method = 'normalize_name( name: str ) -> str'
+			Logger( ).write( exception )
+			raise exception
 
-        Returns:
-            Runner: Google ADK runner with automatic session creation.
-        """
-        return Runner(
-            agent=self,
-            app_name=f'minions_{self.name}',
-            session_service=InMemorySessionService( ),
-            auto_create_session=True,
-        )
+	def create_runner( self ) -> Runner:
+		"""Create an isolated provider runner.
 
+		Purpose:
+			Creates a native ADK runner with an independent in-memory session service and
+			automatic session creation for an invocation.
 
-    def create_content( self, prompt: str ) -> types.Content:
-        """Create provider-native user content.
+		Returns:
+			Runner: Google ADK runner configured for this agent.
 
-        Args:
-            prompt (str): User input for the workflow.
-
-        Returns:
-            types.Content: Google Gen AI content object.
-        """
-        throw_if( 'prompt', prompt )
-        return types.Content( role='user', parts=[ types.Part.from_text( text=prompt ) ] )
-
-
-    def select_result( self, events: Sequence[ Event ] ) -> Event:
-        """Select the final event from an invocation.
-
-        Args:
-            events (Sequence[Event]): Events emitted by Google ADK.
-
-        Returns:
-            Event: Final-response event or the last emitted event.
-        """
-        throw_if( 'events', events )
-        final_events = [ event for event in events if event.is_final_response( ) ]
-        return final_events[ -1 ] if final_events else events[ -1 ]
+		Raises:
+			Error: If runner construction fails.
+		"""
+		try:
+			return Runner( agent=self, app_name=f'minions_{self.name}',
+				session_service=InMemorySessionService( ), auto_create_session=True, )
+		except Exception as e:
+			exception = Error( e )
+			exception.module = 'gemini'
+			exception.cause = 'Minion'
+			exception.method = 'create_runner( self ) -> Runner'
+			Logger( ).write( exception )
+			raise exception
 
 
-    def run( self, prompt: str ) -> Event:
-        """Execute the complete Gemini workflow synchronously.
+	def create_content( self, prompt: str ) -> types.Content:
+		"""Create provider-native user content.
 
-        Args:
-            prompt (str): User input for the workflow.
+		Purpose:
+			Validates and stores a public caller's prompt and constructs a native Gemini user
+			content object for that prompt.
 
-        Returns:
-            Event: Final provider-native event.
-        """
-        throw_if( 'prompt', prompt )
-        self.prompt = prompt
-        runner = self.create_runner( )
-        self.events = list( runner.run( user_id=self.name, session_id=uuid4( ).hex,
-            new_message=self.create_content( prompt ),
-            run_config=RunConfig( max_llm_calls=self.max_turns ), ) )
-        self.result = self.select_result( self.events )
-        return self.result
+		Args:
+			prompt (str): Nonblank user input for the workflow.
+
+		Returns:
+			types.Content: Google Gen AI user content object.
+
+		Raises:
+			Error: If the prompt is invalid or content construction fails.
+		"""
+		try:
+			throw_if( 'prompt', prompt )
+			self.prompt = prompt
+			return types.Content( role='user', parts=[ types.Part.from_text( text=self.prompt ) ] )
+		except Exception as e:
+			exception = Error( e )
+			exception.module = 'gemini'
+			exception.cause = 'Minion'
+			exception.method = 'create_content( self, prompt: str ) -> types.Content'
+			Logger( ).write( exception )
+			raise exception
+
+	def select_result( self, events: Sequence[ Event ] ) -> Event:
+		"""Select the final event from an invocation.
+
+		Purpose:
+			Selects the last event marked as a final response, falling back to the last event
+			when the invocation emitted events but no final response.
+
+		Args:
+			events (Sequence[Event]): Nonempty sequence of events emitted by Google ADK.
+
+		Returns:
+			Event: Final-response event or the last emitted event.
+
+		Raises:
+			Error: If no events are supplied, the sequence is invalid, or selection fails.
+		"""
+		try:
+			throw_if( 'events', events )
+			final_events = [ event for event in events if event.is_final_response( ) ]
+			return final_events[ -1 ] if final_events else events[ -1 ]
+		except Exception as e:
+			exception = Error( e )
+			exception.module = 'gemini'
+			exception.cause = 'Minion'
+			exception.method = 'select_result( self, events: Sequence[ Event ] ) -> Event'
+			Logger( ).write( exception )
+			raise exception
 
 
-    async def run_async( self, prompt: str ) -> Event:
-        """Execute the complete Gemini workflow asynchronously.
+	def run( self, prompt: str ) -> Event:
+		"""Execute the complete Gemini workflow synchronously.
 
-        Args:
-            prompt (str): User input for the workflow.
+		Purpose:
+			Runs the native agent in a new isolated session, collecting its events and selecting
+			the final response without changing the native return type.
 
-        Returns:
-            Event: Final provider-native event.
-        """
-        throw_if( 'prompt', prompt )
-        self.prompt = prompt
-        runner = self.create_runner( )
-        self.events = [ event async for event in
-                        runner.run_async( user_id=self.name, session_id=uuid4( ).hex,
-                            new_message=self.create_content( prompt ),
-                            run_config=RunConfig( max_llm_calls=self.max_turns ), ) ]
-        self.result = self.select_result( self.events )
-        return self.result
+		Args:
+			prompt (str): Nonblank user input for the workflow.
+
+		Returns:
+			Event: Final provider-native event, or the last event when no final event is emitted.
+
+		Raises:
+			Error: If validation, content construction, or native runner execution fails.
+		"""
+		try:
+			throw_if( 'prompt', prompt )
+			self.prompt = prompt
+			self.result = None
+			self.events = [ ]
+			content = types.Content( role='user', parts=[ types.Part.from_text( text=self.prompt ) ] )
+			runner = self.create_runner( )
+			events = list( runner.run( user_id=self.name, session_id=uuid4( ).hex,
+				new_message=content, run_config=RunConfig( max_llm_calls=self.max_turns ), ) )
+			self.events = events
+			self.result = self.select_result( self.events )
+			return self.result
+		except Exception as e:
+			exception = Error( e )
+			exception.module = 'gemini'
+			exception.cause = 'Minion'
+			exception.method = 'run( self, prompt: str ) -> Event'
+			Logger( ).write( exception )
+			raise exception
 
 
-    async def stream( self, prompt: str ) -> AsyncIterator[ Event ]:
-        """Stream a complete Gemini workflow with automatic tool handling.
+	async def run_async( self, prompt: str ) -> Event:
+		"""Execute the complete Gemini workflow asynchronously.
 
-        Args:
-            prompt (str): User input for the workflow.
+		Purpose:
+			Runs the native agent in a new isolated session, collecting its events and selecting
+			the final response without changing the native return type.
 
-        Yields:
-            Event: Provider-native streamed ADK event.
-        """
-        throw_if( 'prompt', prompt )
-        self.prompt = prompt
-        self.events = [ ]
-        runner = self.create_runner( )
-        async for event in runner.run_async( user_id=self.name, session_id=uuid4( ).hex,
-                new_message=self.create_content( prompt ),
-                run_config=RunConfig( max_llm_calls=self.max_turns,
-                    streaming_mode=StreamingMode.SSE, ) ):
-            self.events.append( event )
-            if event.is_final_response( ):
-                self.result = event
-            yield event
-        if self.events and self.result is None:
-            self.result = self.events[ -1 ]
+		Args:
+			prompt (str): Nonblank user input for the workflow.
+
+		Returns:
+			Event: Final provider-native event, or the last event when no final event is emitted.
+
+		Raises:
+			Error: If validation, content construction, or native runner execution fails.
+		"""
+		try:
+			throw_if( 'prompt', prompt )
+			self.prompt = prompt
+			self.result = None
+			self.events = [ ]
+			content = types.Content( role='user', parts=[ types.Part.from_text( text=self.prompt ) ] )
+			runner = self.create_runner( )
+			events = [ event async for event in runner.run_async( user_id=self.name,
+				session_id=uuid4( ).hex, new_message=content,
+				run_config=RunConfig( max_llm_calls=self.max_turns ), ) ]
+			self.events = events
+			self.result = self.select_result( self.events )
+			return self.result
+		except Exception as e:
+			exception = Error( e )
+			exception.module = 'gemini'
+			exception.cause = 'Minion'
+			exception.method = 'run_async( self, prompt: str ) -> Event'
+			Logger( ).write( exception )
+			raise exception
+
+
+	async def stream( self, prompt: str ) -> AsyncIterator[ Event ]:
+		"""Stream a complete Gemini workflow with automatic tool handling.
+
+		Purpose:
+			Runs a new isolated invocation using SSE and yields native events while retaining
+			its final response or most recent available event.
+
+		Args:
+			prompt (str): Nonblank user input for the workflow.
+
+		Yields:
+			Event: Provider-native streamed ADK event.
+
+		Raises:
+			Error: If validation, content construction, or native runner execution fails.
+		"""
+		try:
+			throw_if( 'prompt', prompt )
+			self.prompt = prompt
+			self.result = None
+			self.events = [ ]
+			content = types.Content( role='user', parts=[ types.Part.from_text( text=self.prompt ) ] )
+			runner = self.create_runner( )
+			events = self.events
+			result: Event | None = None
+			async for event in runner.run_async( user_id=self.name, session_id=uuid4( ).hex,
+				new_message=content, run_config=RunConfig( max_llm_calls=self.max_turns,
+					streaming_mode=StreamingMode.SSE, ) ):
+				events.append( event )
+				if event.is_final_response( ):
+					result = event
+					if self.events is events:
+						self.result = result
+				yield event
+			if self.events is events:
+				self.result = result if result is not None else (events[ -1 ] if events else None)
+		except Exception as e:
+			exception = Error( e )
+			exception.module = 'gemini'
+			exception.cause = 'Minion'
+			exception.method = 'stream( self, prompt: str ) -> AsyncIterator[ Event ]'
+			Logger( ).write( exception )
+			raise exception
 
 
 class DataMinion( Minion ):
-    """Gemini Minion specialized for data workflows."""
+	"""Gemini Minion specialized for data workflows.
 
-    minion_name: str = 'Data Minion'
+	Purpose:
+		Provides the named data agent specialization while inheriting the native
+		provider execution contract and caller-selected tools from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Data Minion'
 
 class GovernanceMinion( Minion ):
-    """Gemini Minion specialized for governance workflows."""
+	"""Gemini Minion specialized for governance workflows.
 
-    minion_name: str = 'Governance Minion'
+	Purpose:
+		Provides the named governance agent specialization while inheriting the native
+		provider execution contract and caller-selected tools from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Governance Minion'
 
 class ResearchMinion( Minion ):
-    """Gemini Minion specialized for research workflows."""
+	"""Gemini Minion specialized for research workflows.
 
-    minion_name: str = 'Research Minion'
+	Purpose:
+		Provides the named research agent specialization while inheriting the native
+		provider execution contract and caller-selected tools from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Research Minion'
 
 class CodingMinion( Minion ):
-    """Gemini Minion specialized for software workflows."""
+	"""Gemini Minion specialized for software workflows.
 
-    minion_name: str = 'Coding Minion'
+	Purpose:
+		Provides the named software agent specialization while inheriting the native
+		provider execution contract and caller-selected tools from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Coding Minion'
 
 class WritingMinion( Minion ):
-    """Gemini Minion specialized for writing workflows."""
+	"""Gemini Minion specialized for writing workflows.
 
-    minion_name: str = 'Writing Minion'
+	Purpose:
+		Provides the named writing agent specialization while inheriting the native
+		provider execution contract and caller-selected tools from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Writing Minion'
 
 class PlanningMinion( Minion ):
-    """Gemini Minion specialized for planning workflows."""
+	"""Gemini Minion specialized for planning workflows.
 
-    minion_name: str = 'Planning Minion'
+	Purpose:
+		Provides the named planning agent specialization while inheriting the native
+		provider execution contract and caller-selected tools from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Planning Minion'
 
 class ComplianceMinion( Minion ):
-    """Gemini Minion specialized for compliance, legal, and budget workflows."""
+	"""Gemini Minion specialized for compliance, legal, and budget workflows.
 
-    minion_name: str = 'Compliance Minion'
+	Purpose:
+		Provides the named compliance, legal, and budget agent specialization while inheriting the native
+		provider execution contract and caller-selected tools from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Compliance Minion'
 
 class BusinessMinion( Minion ):
-    """Gemini Minion specialized for business, finance, and marketing workflows."""
+	"""Gemini Minion specialized for business, finance, and marketing workflows.
 
-    minion_name: str = 'Business Minion'
+	Purpose:
+		Provides the named business, finance, and marketing agent specialization while inheriting the native
+		provider execution contract and caller-selected tools from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Business Minion'
 
 class ImageGenerationMinion( Minion ):
-    """Gemini Minion specialized for image-generation workflows."""
+	"""Gemini Minion specialized for image-generation workflows.
 
-    minion_name: str = 'Image Generation Minion'
+	Purpose:
+		Provides the named image-generation agent specialization while inheriting the native
+		provider execution contract and caller-selected tools from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Image Generation Minion'
 
 class ImageAnalysisMinion( Minion ):
-    """Gemini Minion specialized for image-analysis workflows."""
+	"""Gemini Minion specialized for image-analysis workflows.
 
-    minion_name: str = 'Image Analysis Minion'
+	Purpose:
+		Provides the named image-analysis agent specialization while inheriting the native
+		provider execution contract and caller-selected tools from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Image Analysis Minion'
 
 class ImageEditingMinion( Minion ):
-    """Gemini Minion specialized for image-editing workflows."""
+	"""Gemini Minion specialized for image-editing workflows.
 
-    minion_name: str = 'Image Editing Minion'
+	Purpose:
+		Provides the named image-editing agent specialization while inheriting the native
+		provider execution contract and caller-selected tools from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Image Editing Minion'
 
 class TranslationMinion( Minion ):
-    """Gemini Minion specialized for translation workflows."""
+	"""Gemini Minion specialized for translation workflows.
 
-    minion_name: str = 'Translation Minion'
+	Purpose:
+		Provides the named translation agent specialization while inheriting the native
+		provider execution contract and caller-selected tools from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Translation Minion'
 
 class TranscriptionMinion( Minion ):
-    """Gemini Minion specialized for transcription workflows."""
+	"""Gemini Minion specialized for transcription workflows.
 
-    minion_name: str = 'Transcription Minion'
+	Purpose:
+		Provides the named transcription agent specialization while inheriting the native
+		provider execution contract and caller-selected tools from Minion.
 
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Transcription Minion'
 
 class SpeechMinion( Minion ):
-    """Gemini Minion specialized for speech workflows."""
+	"""Gemini Minion specialized for speech workflows.
 
-    minion_name: str = 'Speech Minion'
+	Purpose:
+		Provides the named speech agent specialization while inheriting the native
+		provider execution contract and caller-selected tools from Minion.
+
+	Attributes:
+		minion_name (str): Default display name for this specialization.
+	"""
+	minion_name: str = 'Speech Minion'
 
 __all__: list[ str ] = [ 'BusinessMinion', 'CodingMinion', 'ComplianceMinion', 'DataMinion',
-        'GovernanceMinion', 'GeminiTool', 'ImageAnalysisMinion', 'ImageEditingMinion',
-        'ImageGenerationMinion', 'Minion', 'PlanningMinion', 'ResearchMinion', 'SpeechMinion',
-        'TranscriptionMinion', 'TranslationMinion', 'VertexAiSearchTool', 'WritingMinion',
-        'google_search', 'url_context', ]
+	'GovernanceMinion', 'GeminiTool', 'ImageAnalysisMinion', 'ImageEditingMinion',
+	'ImageGenerationMinion', 'Minion', 'PlanningMinion', 'ResearchMinion', 'SpeechMinion',
+	'TranscriptionMinion', 'TranslationMinion', 'VertexAiSearchTool', 'WritingMinion',
+	'google_search', 'url_context', ]
