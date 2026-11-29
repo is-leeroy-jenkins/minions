@@ -24,7 +24,7 @@
         
       
       
-      <link rel="icon" href="../img/minion-symbol.png">
+      <link rel="icon" href="../img/minion-logo.png">
       <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
     
     
@@ -82,7 +82,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#architecture" class="md-skip">
+        <a href="#package-boundary" class="md-skip">
           Skip to content
         </a>
       
@@ -98,7 +98,7 @@
   <nav class="md-header__inner md-grid" aria-label="Header">
     <a href=".." title="Minions" class="md-header__button md-logo" aria-label="Minions" data-md-component="logo">
       
-  <img src="../img/minion-symbol.png" alt="logo">
+  <img src="../img/minion-logo.png" alt="logo">
 
     </a>
     <label class="md-header__button md-icon" for="__drawer">
@@ -328,7 +328,7 @@
   <label class="md-nav__title" for="__drawer">
     <a href=".." title="Minions" class="md-nav__button md-logo" aria-label="Minions" data-md-component="logo">
       
-  <img src="../img/minion-symbol.png" alt="logo">
+  <img src="../img/minion-logo.png" alt="logo">
 
     </a>
     Minions
@@ -582,8 +582,6 @@
       <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
       
       
-        
-      
       
         <label class="md-nav__link md-nav__link--active" for="__toc">
           
@@ -625,8 +623,6 @@
 <nav class="md-nav md-nav--secondary" aria-label="Table of contents">
   
   
-  
-    
   
   
     <label class="md-nav__title" for="__toc">
@@ -985,8 +981,6 @@
   
   
   
-    
-  
   
     <label class="md-nav__title" for="__toc">
       <span class="md-nav__icon md-icon"></span>
@@ -1058,10 +1052,12 @@
   
 
 
-<h1 id="architecture">Architecture<a class="headerlink" href="#architecture" title="Permanent link">&para;</a></h1>
+  <h1>Architecture</h1>
+
+<p><img alt="Minions architecture" src="../img/minions-architecture.png" /></p>
+<hr />
 <p>Minions is deliberately provider-oriented. A workflow selects exactly one provider module and
 uses models, tools, messages, and results from that same provider.</p>
-<p><img alt="Minions architecture" class="minions-diagram" src="../img/minions-architecture.png" /></p>
 <h2 id="package-boundary">Package boundary<a class="headerlink" href="#package-boundary" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>flowchart TD
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    A[Application workflow] --&gt; B[Guro instructions]
