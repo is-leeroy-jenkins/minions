@@ -207,7 +207,6 @@ class Minion( Agent ):
 			Logger( ).write( exception )
 			raise exception
 
-
 class DataMinion( Minion ):
 	"""OpenAI Minion specialized for data workflows.
 
