@@ -58,6 +58,7 @@ from .boogr import Error, Logger, throw_if
 
 GeminiTool = Callable[ ..., object ] | BaseTool | BaseToolset
 
+
 class Minion( Agent ):
 	"""Provider-native Gemini workflow agent.
 
@@ -88,8 +89,8 @@ class Minion( Agent ):
 	result: Event | None = None
 	events: list[ Event ] = Field( default_factory=list )
 
-	def __init__( self, model: str, instructions: str, tools: Sequence[ GeminiTool ] | None=None,
-		max_turns: int=10, name: str | None=None ) -> None:
+
+	def __init__( self, model: str, instructions: str, tools: Sequence[ GeminiTool ] | None=None, max_turns: int=10, name: str | None=None ) -> None:
 		"""Initialize a Gemini Minion.
 
 		Purpose:
@@ -112,13 +113,29 @@ class Minion( Agent ):
 			ValueError: If a required string, normalized identifier, or model-call limit is invalid.
 			TypeError: If tools is supplied as an invalid sequence.
 		"""
+		if not isinstance( model, str ) or not model.strip( ):
+			raise ValueError( 'Argument "model" must be a nonblank string!' )
+		if not isinstance( instructions, str ) or not instructions.strip( ):
+			raise ValueError( 'Argument "instructions" must be a nonblank string!' )
+		if type( max_turns ) is not int or max_turns < 1:
+			raise ValueError( 'Argument "max_turns" must be a positive integer!' )
 		default_name = type( self ).model_fields[ 'minion_name' ].default
 		display_name = default_name if name is None else name
-		provider_name = re.sub( r'[^A-Za-z0-9_]+', '_', display_name ).strip( '_' ).lower( )
+		if not isinstance( display_name, str ) or not display_name.strip( ):
+			raise ValueError( 'Argument "name" must be a nonblank string!' )
+		if tools is not None and (not isinstance( tools, Sequence ) or isinstance( tools, (str, bytes, bytearray) )):
+			raise TypeError( 'Argument "tools" must be a sequence of native tools!' )
+		provider_name = re.sub( r'[^A-Za-z0-9_]+', '_', display_name.strip( ) ).strip( '_' ).lower( )
+		if not provider_name:
+			raise ValueError( 'Argument "name" must produce a valid agent identifier!' )
+		if provider_name[ 0 ].isdigit( ):
+			provider_name = f'agent_{provider_name}'
 		super( ).__init__( name=provider_name, display_name=display_name, model=model,
-			instruction=instructions, tools=list( tools ), max_turns=max_turns, )
+			instruction=instructions, tools=list( tools ) if tools is not None else [ ], max_turns=max_turns, )
 		self.api_key = cfg.GOOGLE_API_KEY or cfg.GEMINI_API_KEY
-		self.model = Gemini( model=self.model, client_kwargs={ 'api_key': self.api_key } )
+		if self.api_key:
+			self.model = Gemini( model=self.model, client_kwargs={ 'api_key': self.api_key } )
+
 
 	@staticmethod
 	def normalize_name( name: str ) -> str:
@@ -139,8 +156,14 @@ class Minion( Agent ):
 		"""
 		try:
 			throw_if( 'name', name )
+			if not isinstance( name, str ):
+				raise TypeError( 'Argument "name" must be a string!' )
 			value = re.sub( r'[^A-Za-z0-9_]+', '_', name.strip( ) ).strip( '_' ).lower( )
+			if not value:
+				raise ValueError( 'Argument "name" must produce a valid agent identifier!' )
 			return f'agent_{value}' if value[ 0 ].isdigit( ) else value
+		except Error:
+			raise
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -148,6 +171,7 @@ class Minion( Agent ):
 			exception.method = 'normalize_name( name: str ) -> str'
 			Logger( ).write( exception )
 			raise exception
+
 
 	def create_runner( self ) -> Runner:
 		"""Create an isolated provider runner.
@@ -165,6 +189,8 @@ class Minion( Agent ):
 		try:
 			return Runner( agent=self, app_name=f'minions_{self.name}',
 				session_service=InMemorySessionService( ), auto_create_session=True, )
+		except Error:
+			raise
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -192,8 +218,12 @@ class Minion( Agent ):
 		"""
 		try:
 			throw_if( 'prompt', prompt )
+			if not isinstance( prompt, str ):
+				raise TypeError( 'Argument "prompt" must be a string!' )
 			self.prompt = prompt
 			return types.Content( role='user', parts=[ types.Part.from_text( text=self.prompt ) ] )
+		except Error:
+			raise
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -201,6 +231,7 @@ class Minion( Agent ):
 			exception.method = 'create_content( self, prompt: str ) -> types.Content'
 			Logger( ).write( exception )
 			raise exception
+
 
 	def select_result( self, events: Sequence[ Event ] ) -> Event:
 		"""Select the final event from an invocation.
@@ -220,8 +251,14 @@ class Minion( Agent ):
 		"""
 		try:
 			throw_if( 'events', events )
+			if not isinstance( events, Sequence ) or isinstance( events, (str, bytes, bytearray) ):
+				raise TypeError( 'Argument "events" must be a sequence of ADK events!' )
+			if len( events ) == 0:
+				raise ValueError( 'Argument "events" cannot be empty!' )
 			final_events = [ event for event in events if event.is_final_response( ) ]
 			return final_events[ -1 ] if final_events else events[ -1 ]
+		except Error:
+			raise
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -249,6 +286,8 @@ class Minion( Agent ):
 		"""
 		try:
 			throw_if( 'prompt', prompt )
+			if not isinstance( prompt, str ):
+				raise TypeError( 'Argument "prompt" must be a string!' )
 			self.prompt = prompt
 			self.result = None
 			self.events = [ ]
@@ -259,6 +298,8 @@ class Minion( Agent ):
 			self.events = events
 			self.result = self.select_result( self.events )
 			return self.result
+		except Error:
+			raise
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -286,6 +327,8 @@ class Minion( Agent ):
 		"""
 		try:
 			throw_if( 'prompt', prompt )
+			if not isinstance( prompt, str ):
+				raise TypeError( 'Argument "prompt" must be a string!' )
 			self.prompt = prompt
 			self.result = None
 			self.events = [ ]
@@ -297,6 +340,8 @@ class Minion( Agent ):
 			self.events = events
 			self.result = self.select_result( self.events )
 			return self.result
+		except Error:
+			raise
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -324,6 +369,8 @@ class Minion( Agent ):
 		"""
 		try:
 			throw_if( 'prompt', prompt )
+			if not isinstance( prompt, str ):
+				raise TypeError( 'Argument "prompt" must be a string!' )
 			self.prompt = prompt
 			self.result = None
 			self.events = [ ]
@@ -342,6 +389,8 @@ class Minion( Agent ):
 				yield event
 			if self.events is events:
 				self.result = result if result is not None else (events[ -1 ] if events else None)
+		except Error:
+			raise
 		except Exception as e:
 			exception = Error( e )
 			exception.module = 'gemini'
@@ -361,7 +410,9 @@ class DataMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
+
 	minion_name: str = 'Data Minion'
+
 
 class GovernanceMinion( Minion ):
 	"""Gemini Minion specialized for governance workflows.
@@ -373,7 +424,9 @@ class GovernanceMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
+
 	minion_name: str = 'Governance Minion'
+
 
 class ResearchMinion( Minion ):
 	"""Gemini Minion specialized for research workflows.
@@ -385,7 +438,9 @@ class ResearchMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
+
 	minion_name: str = 'Research Minion'
+
 
 class CodingMinion( Minion ):
 	"""Gemini Minion specialized for software workflows.
@@ -397,7 +452,9 @@ class CodingMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
+
 	minion_name: str = 'Coding Minion'
+
 
 class WritingMinion( Minion ):
 	"""Gemini Minion specialized for writing workflows.
@@ -409,7 +466,9 @@ class WritingMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
+
 	minion_name: str = 'Writing Minion'
+
 
 class PlanningMinion( Minion ):
 	"""Gemini Minion specialized for planning workflows.
@@ -421,7 +480,9 @@ class PlanningMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
+
 	minion_name: str = 'Planning Minion'
+
 
 class ComplianceMinion( Minion ):
 	"""Gemini Minion specialized for compliance, legal, and budget workflows.
@@ -433,7 +494,9 @@ class ComplianceMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
+
 	minion_name: str = 'Compliance Minion'
+
 
 class BusinessMinion( Minion ):
 	"""Gemini Minion specialized for business, finance, and marketing workflows.
@@ -445,7 +508,9 @@ class BusinessMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
+
 	minion_name: str = 'Business Minion'
+
 
 class ImageGenerationMinion( Minion ):
 	"""Gemini Minion specialized for image-generation workflows.
@@ -457,7 +522,9 @@ class ImageGenerationMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
+
 	minion_name: str = 'Image Generation Minion'
+
 
 class ImageAnalysisMinion( Minion ):
 	"""Gemini Minion specialized for image-analysis workflows.
@@ -469,7 +536,9 @@ class ImageAnalysisMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
+
 	minion_name: str = 'Image Analysis Minion'
+
 
 class ImageEditingMinion( Minion ):
 	"""Gemini Minion specialized for image-editing workflows.
@@ -481,7 +550,9 @@ class ImageEditingMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
+
 	minion_name: str = 'Image Editing Minion'
+
 
 class TranslationMinion( Minion ):
 	"""Gemini Minion specialized for translation workflows.
@@ -493,7 +564,9 @@ class TranslationMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
+
 	minion_name: str = 'Translation Minion'
+
 
 class TranscriptionMinion( Minion ):
 	"""Gemini Minion specialized for transcription workflows.
@@ -505,7 +578,9 @@ class TranscriptionMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
+
 	minion_name: str = 'Transcription Minion'
+
 
 class SpeechMinion( Minion ):
 	"""Gemini Minion specialized for speech workflows.
@@ -517,6 +592,7 @@ class SpeechMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
+
 	minion_name: str = 'Speech Minion'
 
 __all__: list[ str ] = [ 'BusinessMinion', 'CodingMinion', 'ComplianceMinion', 'DataMinion',
