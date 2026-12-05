@@ -51,8 +51,8 @@ from anthropic.types.beta import (BetaCodeExecutionTool20260521Param, BetaMessag
 	BetaToolParam, BetaToolUnionParam, BetaWebFetchTool20260318Param, BetaWebSearchTool20260318Param, )
 from anthropic.types.beta.beta_tool_result_block_param import Content
 from pydantic import TypeAdapter, ValidationError
-from . import config as cfg
-from .boogr import Error, Logger, throw_if
+import config as cfg
+from boogr import Error, Logger, throw_if
 from .results import serialize_value
 
 ClaudeTool = BetaFunctionTool | BetaToolUnionParam
@@ -102,7 +102,6 @@ class SyncAdapter( BetaFunctionTool ):
 	Attributes:
 		tool (BetaFunctionTool): Original native synchronous tool.
 	"""
-
 	tool: BetaFunctionTool
 
 	def __init__( self, tool: BetaFunctionTool ) -> None:
@@ -155,7 +154,6 @@ class AsyncAdapter( BetaAsyncFunctionTool ):
 	Attributes:
 		tool (BetaFunctionTool): Original native synchronous tool.
 	"""
-
 	tool: BetaFunctionTool
 
 	def __init__( self, tool: BetaFunctionTool ) -> None:
@@ -198,7 +196,6 @@ class AsyncAdapter( BetaAsyncFunctionTool ):
 		result = await asyncio.to_thread( self.tool.call, input )
 		return serialize_result( result )
 
-
 class Minion( ):
 	"""Claude workflow agent backed by Anthropic's native Tool Runner.
 
@@ -223,7 +220,6 @@ class Minion( ):
 		tool (BetaFunctionTool | None): Most recently accepted public adapter argument.
 		result (BetaMessage | BetaAsyncStreamingToolRunner[object] | None): Native execution result.
 	"""
-
 	minion_name: str = 'Claude Minion'
 	name: str
 	model: str
@@ -263,7 +259,7 @@ class Minion( ):
 		self.name = name
 		self.model = model
 		self.instructions = instructions
-		self.tools = list( tools ) if tools is not None else [ ]
+		self.tools = list( tools )
 		self.max_turns = max_turns
 		self.max_tokens = max_tokens
 		self.api_key = cfg.ANTHROPIC_API_KEY
@@ -298,10 +294,9 @@ class Minion( ):
 			exception = Error( e )
 			exception.module = 'claude'
 			exception.cause = 'Minion'
-			exception.method = 'create_async_tool( self, tool: BetaFunctionTool ) -> BetaAsyncFunctionTool'
+			exception.method = 'create_async_tool( self, **args ) -> BetaAsyncFunctionTool'
 			Logger( ).write( exception )
 			raise exception
-
 
 	def run( self, prompt: str ) -> BetaMessage:
 		"""Execute the complete Claude workflow synchronously.
@@ -320,8 +315,6 @@ class Minion( ):
 		"""
 		try:
 			throw_if( 'prompt', prompt )
-			if not isinstance( prompt, str ):
-				raise TypeError( 'Argument "prompt" must be a string!' )
 			self.prompt = prompt
 			self.result = None
 			self.sync_tools = [ SyncAdapter( tool ) for tool in self.tools ]
@@ -337,7 +330,6 @@ class Minion( ):
 			exception.method = 'run( self, prompt: str ) -> BetaMessage'
 			Logger( ).write( exception )
 			raise exception
-
 
 	async def run_async( self, prompt: str ) -> BetaMessage:
 		"""Execute the complete Claude workflow asynchronously.
@@ -371,7 +363,6 @@ class Minion( ):
 			Logger( ).write( exception )
 			raise exception
 
-
 	def stream( self, prompt: str ) -> BetaAsyncStreamingToolRunner[ object ]:
 		"""Start the native async streaming runner.
 
@@ -400,10 +391,9 @@ class Minion( ):
 			exception = Error( e )
 			exception.module = 'claude'
 			exception.cause = 'Minion'
-			exception.method = 'stream( self, prompt: str ) -> BetaAsyncStreamingToolRunner[ object ]'
+			exception.method = 'stream( self, **args ) -> BetaAsyncStreamingToolRunner[ object ]'
 			Logger( ).write( exception )
 			raise exception
-
 
 class DataMinion( Minion ):
 	"""Claude Minion specialized for data workflows.
@@ -415,9 +405,7 @@ class DataMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
-
 	minion_name: str = 'Data Minion'
-
 
 class GovernanceMinion( Minion ):
 	"""Claude Minion specialized for governance workflows.
@@ -429,9 +417,7 @@ class GovernanceMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
-
 	minion_name: str = 'Governance Minion'
-
 
 class ResearchMinion( Minion ):
 	"""Claude Minion specialized for research workflows.
@@ -443,9 +429,7 @@ class ResearchMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
-
 	minion_name: str = 'Research Minion'
-
 
 class CodingMinion( Minion ):
 	"""Claude Minion specialized for software workflows.
@@ -457,9 +441,7 @@ class CodingMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
-
 	minion_name: str = 'Coding Minion'
-
 
 class WritingMinion( Minion ):
 	"""Claude Minion specialized for writing workflows.
@@ -471,9 +453,7 @@ class WritingMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
-
 	minion_name: str = 'Writing Minion'
-
 
 class PlanningMinion( Minion ):
 	"""Claude Minion specialized for planning workflows.
@@ -485,9 +465,7 @@ class PlanningMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
-
 	minion_name: str = 'Planning Minion'
-
 
 class ComplianceMinion( Minion ):
 	"""Claude Minion specialized for compliance, legal, and budget workflows.
@@ -499,9 +477,7 @@ class ComplianceMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
-
 	minion_name: str = 'Compliance Minion'
-
 
 class BusinessMinion( Minion ):
 	"""Claude Minion specialized for business, finance, and marketing workflows.
@@ -513,9 +489,7 @@ class BusinessMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
-
 	minion_name: str = 'Business Minion'
-
 
 class ImageGenerationMinion( Minion ):
 	"""Claude Minion specialized for image-generation workflows.
@@ -527,9 +501,7 @@ class ImageGenerationMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
-
 	minion_name: str = 'Image Generation Minion'
-
 
 class ImageAnalysisMinion( Minion ):
 	"""Claude Minion specialized for image-analysis workflows.
@@ -541,9 +513,7 @@ class ImageAnalysisMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
-
 	minion_name: str = 'Image Analysis Minion'
-
 
 class ImageEditingMinion( Minion ):
 	"""Claude Minion specialized for image-editing workflows.
@@ -555,9 +525,7 @@ class ImageEditingMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
-
 	minion_name: str = 'Image Editing Minion'
-
 
 class TranslationMinion( Minion ):
 	"""Claude Minion specialized for translation workflows.
@@ -569,9 +537,7 @@ class TranslationMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
-
 	minion_name: str = 'Translation Minion'
-
 
 class TranscriptionMinion( Minion ):
 	"""Claude Minion specialized for transcription workflows.
@@ -583,9 +549,7 @@ class TranscriptionMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
-
 	minion_name: str = 'Transcription Minion'
-
 
 class SpeechMinion( Minion ):
 	"""Claude Minion specialized for speech workflows.
@@ -597,7 +561,6 @@ class SpeechMinion( Minion ):
 	Attributes:
 		minion_name (str): Default display name for this specialization.
 	"""
-
 	minion_name: str = 'Speech Minion'
 
 __all__: list[ str ] = [ 'BetaCodeExecutionTool20260521Param',

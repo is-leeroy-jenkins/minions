@@ -1,13 +1,13 @@
 """
-******************************************************************************************
-      Assembly:                minions
-      Filename:                mistral.py
-      Author:                  Terry D. Eppler
-      Created:                 09-05-2026
-
-      Last Modified By:        Terry D. Eppler
-      Last Modified On:        09-06-2026
-******************************************************************************************
+	******************************************************************************************
+	      Assembly:                minions
+	      Filename:                mistral.py
+	      Author:                  Terry D. Eppler
+	      Created:                 09-05-2026
+	
+	      Last Modified By:        Terry D. Eppler
+	      Last Modified On:        09-06-2026
+	******************************************************************************************
 	<copyright file="mistral.py" company="Terry D. Eppler">
 	
 	     mistral.py
@@ -36,7 +36,7 @@
 	<summary>
 	    Mistral AI Minion implementations.
 	</summary>
-******************************************************************************************
+	******************************************************************************************
 """
 from __future__ import annotations
 from collections.abc import Awaitable, Callable, Iterator, Sequence
@@ -235,12 +235,9 @@ class Minion:
 			Error: If validation or execution fails.
 		"""
 		try:
-			return self.client.beta.agents.create( name=self.name, model=self.model, instructions=self.instructions, tools=self.tools or None )
-		except Error:
-			raise
+			return self.client.beta.agents.create( name=self.name, model=self.model,
+				instructions=self.instructions, tools=self.tools or None )
 		except Exception as e:
-			if 'fonky.boogr' in sys.modules and isinstance( e, sys.modules[ 'fonky.boogr' ].Error ):
-				raise
 			exception = Error( e )
 			exception.module = 'mistral'
 			exception.cause = 'Minion'
@@ -656,7 +653,6 @@ class ImageEditingMinion( Minion ):
 	"""
 	minion_name: str = 'Image Editing Minion'
 
-
 class TranslationMinion( Minion ):
 	"""Mistral Minion specialized for translation workflows.
 
@@ -669,7 +665,6 @@ class TranslationMinion( Minion ):
 	"""
 	minion_name: str = 'Translation Minion'
 
-
 class TranscriptionMinion( Minion ):
 	"""Mistral Minion specialized for transcription workflows.
 
@@ -681,7 +676,6 @@ class TranscriptionMinion( Minion ):
 		minion_name (str): Default display name for this specialization.
 	"""
 	minion_name: str = 'Transcription Minion'
-
 
 class SpeechMinion( Minion ):
 	"""Mistral Minion specialized for speech workflows.
